@@ -1,0 +1,29 @@
+{
+  "query": "STM 扫描隧道显微镜 原理 / 黄山 两日游攻略",
+  "sample_kind": "actual_host_search_observation",
+  "observed_date": "2026-11-01",
+  "limitations": "本轮托管搜索真实返回的标题和链接；未由本机Python搜索，未取得字幕，也不把摘要当正文。",
+  "results": [
+    {
+      "url": "https://www.bilibili.com/video/BV14k4y1G7bW/",
+      "title": "扫描隧道显微镜（STM）原理动画揭秘，2分钟看完你就是专家！",
+      "snippet": null,
+      "body_text": null,
+      "captured_at": null
+    },
+    {
+      "url": "https://www.bilibili.com/video/BV16v411B7Lb/",
+      "title": "扫描隧道显微镜（STM)原理基础",
+      "snippet": null,
+      "body_text": null,
+      "captured_at": null
+    },
+    {
+      "url": "https://you.ctrip.com/travels/huangshan19/4032520.html",
+      "title": "【安徽黄山】四季旅游皆宜，选好出行日期",
+      "snippet": null,
+      "body_text": null,
+      "captured_at": null
+    }
+  ]
+}

@@ -1,0 +1,155 @@
+"""Regressions for product identity, price semantics and durable sampling."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from china_search import api, marketplace, opencli, prices
+from china_search.core import SearchError
+
+ROW = {"item_id": "1234567890123", "title": "PS5 艾尔登法环 中文光盘", "price": "¥180",
+       "url": "https://www.goofish.com/item?id=1234567890123"}
+
+
+class ProductTests(unittest.TestCase):
+    def test_routes_reject_untrusted_hosts_and_duplicate_ids(self):
+        for url in ("https://www.goofish.com.evil.test/item?id=123", "https://localhost/item?id=123",
+                    "http://127.0.0.1/item?id=123", "https://www.goofish.com/personal?id=123",
+                    "https://www.goofish.com/item?id=123&id=456", "https://s.taobao.com/item.htm?id=123"):
+            with self.subTest(url=url), self.assertRaises(SearchError):
+                marketplace.product_route(url)
+
+    def test_amount_requires_unambiguous_full_string(self):
+        for raw in ("1??9.??", "100-200", "99起", "定金20", "¥20/月", "nan", 0, float("inf"), True):
+            self.assertIsNone(marketplace.price(raw, "search_card")["amount"], raw)
+        self.assertEqual(marketplace.price("¥129.90", "search_card")["amount"], 129.9)
+
+    def test_public_api_search_and_fetch_use_read_adapters(self):
+        with patch.object(opencli, "command_prefix", return_value=["opencli"]), \
+             patch.object(opencli, "run_adapter", return_value=[ROW]) as run:
+            result = api.search("PS5 艾尔登法环", "xianyu")
+            self.assertEqual(result["items"][0]["facts"]["display_price"]["amount"], 180)
+            run.assert_called_once_with(["opencli"], "xianyu", "search", "PS5 艾尔登法环", "--limit", "3")
+        detail = {**ROW, "description": "光盘正常", "seller_id": "private-test-user", "status": "已售出"}
+        with patch.object(opencli, "command_prefix", return_value=["opencli"]), \
+             patch.object(opencli, "run_adapter", return_value=[detail]):
+            item = api.fetch(ROW["url"])["items"][0]
+        self.assertIsNone(item["facts"]["display_price"]["amount"])
+        self.assertNotIn("private-test-user", str(item))
+        wrong = {**ROW, "item_id": "9999999999"}
+        with self.assertRaises(SearchError):
+            marketplace.product_item(wrong, "xianyu", "item_detail", requested_url=ROW["url"])
+
+    def test_taobao_detail_minimum_is_not_a_quote(self):
+        rows = [{"field": "ID", "value": "1234567890123"}, {"field": "商品名称", "value": "样品"},
+                {"field": "价格", "value": "¥1"}, {"field": "链接", "value": "https://item.taobao.com/item.htm?id=1234567890123"}]
+        with patch.object(opencli, "command_prefix", return_value=["opencli"]), \
+             patch.object(opencli, "run_adapter", return_value=rows):
+            item = marketplace.fetch_product("https://item.taobao.com/item.htm?id=1234567890123")["items"][0]
+        self.assertIsNone(item["facts"]["display_price"]["amount"])
+        self.assertEqual(item["facts"]["display_price"]["raw"], "¥1")
+
+    def test_verification_never_becomes_no_match(self):
+        self.assertEqual(opencli.command_error("EMPTY_RESULT", "blocked by verification or risk control", 66).code,
+                         "verification_required")
+
+
+class PriceHistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = Path(self.directory.name) / "prices.sqlite3"
+        created = prices.watch("create", query="PS5 艾尔登法环", required_terms=["PS5", "中文"],
+                               excluded_terms=["空盒", "租赁"], interval_minutes=60, path=self.path)
+        self.watch_id = created["watches"][0]["watch_id"]
+
+    def response(self, amount="¥180", extra=None):
+        items = [marketplace.product_item({**ROW, "price": amount}, "xianyu", "search_card")]
+        if extra:
+            items.append(marketplace.product_item(extra, "xianyu", "search_card"))
+        return {"status": "partial", "items": items}
+
+    def test_retry_is_idempotent_and_failures_remain_gaps(self):
+        start = 1800000000
+        with patch.object(prices.time, "time", return_value=start), \
+             patch.object(marketplace, "search_products", return_value=self.response()) as upstream:
+            first = prices.sample(self.watch_id, path=self.path)
+            retry = prices.sample(self.watch_id, path=self.path)
+        upstream.assert_called_once()
+        self.assertTrue(retry["cached"])
+        self.assertEqual(first["snapshot_id"], retry["snapshot_id"])
+        error = SearchError("verification_required", "需要验证")
+        with patch.object(prices.time, "time", return_value=start + 3601), \
+             patch.object(marketplace, "search_products", side_effect=error):
+            failure = prices.sample(self.watch_id, path=self.path)
+        self.assertEqual(failure["status"], "verification_required")
+        with patch.object(prices.time, "time", return_value=start + 7202), \
+             patch.object(marketplace, "search_products", return_value=self.response("¥160")):
+            third = prices.sample(self.watch_id, path=self.path)
+        self.assertEqual(third["comparison"]["same_listing_changes"][0]["delta"], -20)
+        self.assertEqual(third["comparison"]["previous_observed_at"], first["observed_at"])
+        runs = prices.history(self.watch_id, path=self.path)["runs"]
+        self.assertEqual(len(runs), 3)
+        self.assertEqual(runs[1]["status"], "verification_required")
+        self.assertEqual(third["statistics"]["median"], 160)
+
+    def test_filters_and_sample_changes_are_not_same_listing_changes(self):
+        excluded = {**ROW, "item_id": "9999999999999", "url": "https://www.goofish.com/item?id=9999999999999",
+                    "title": "PS5 中文空盒", "price": "¥10"}
+        with patch.object(marketplace, "search_products", return_value=self.response(extra=excluded)):
+            result = prices.sample(self.watch_id, path=self.path)
+        self.assertEqual(result["statistics"]["sample_size"], 1)
+        self.assertEqual(result["excluded"][0]["reason"], "excluded_term")
+        self.assertEqual(result["comparison"]["same_listing_changes"], [])
+
+    def test_watch_identity_pause_resume_and_invalid_bounds(self):
+        again = prices.watch("create", query="PS5 艾尔登法环", required_terms=["中文", "PS5"],
+                             excluded_terms=["租赁", "空盒"], interval_minutes=60, path=self.path)
+        self.assertEqual(again["watches"][0]["watch_id"], self.watch_id)
+        prices.watch("pause", watch_id=self.watch_id, path=self.path)
+        with self.assertRaises(SearchError) as captured:
+            prices.sample(self.watch_id, path=self.path)
+        self.assertEqual(captured.exception.code, "watch_paused")
+        prices.watch("resume", watch_id=self.watch_id, path=self.path)
+        self.assertTrue(prices.history(self.watch_id, path=self.path)["active"])
+        with self.assertRaises(SearchError):
+            prices.watch("create", query="phone", min_price=float("nan"), path=self.path)
+
+    def test_concurrent_sampling_reserves_before_external_call(self):
+        entered, release = threading.Event(), threading.Event()
+        def delayed(*args, **kwargs):
+            entered.set()
+            release.wait(5)
+            return self.response()
+        with patch.object(marketplace, "search_products", side_effect=delayed) as upstream, ThreadPoolExecutor(2) as pool:
+            first = pool.submit(prices.sample, self.watch_id, path=self.path)
+            self.assertTrue(entered.wait(5))
+            try:
+                with self.assertRaises(SearchError) as captured:
+                    prices.sample(self.watch_id, path=self.path)
+                self.assertEqual(captured.exception.code, "busy")
+            finally:
+                release.set()
+            self.assertEqual(first.result()["statistics"]["sample_size"], 1)
+        upstream.assert_called_once()
+
+    def test_abandoned_run_has_bounded_recovery(self):
+        start = 1800000000
+        with closing(prices.connect(self.path)) as db:
+            db.execute("INSERT INTO price_runs(watch_id,slot,started_at) VALUES (?,?,?)",
+                       (self.watch_id, start // 3600, "2027-01-15T08:00:00+00:00"))
+        # More than one interval after that exact UTC start.
+        with patch.object(prices.time, "time", return_value=1800007200), \
+             patch.object(marketplace, "search_products", return_value=self.response()):
+            result = prices.sample(self.watch_id, path=self.path)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(prices.history(self.watch_id, path=self.path)["runs"][1]["status"], "interrupted")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,20 @@
+{
+  "interface": {
+    "displayName": "China Search 私有版",
+    "shortDescription": "多平台探店与旅行搜索",
+    "category": "Productivity",
+    "defaultPrompt": "用 China Search 对比几家合肥餐馆的近期体验、分店和交通。",
+    "longDescription": "Private China Search workflows for local discovery and trip planning with connected read-only tools.",
+    "developerName": "Workspace upload",
+    "capabilities": []
+  },
+  "apps": "./.app.json",
+  "name": "china-search-private",
+  "version": "0.2.1",
+  "description": "Private China Search workflows for local discovery and trip planning with connected read-only tools.",
+  "author": {
+    "name": "Workspace upload"
+  },
+  "keywords": [],
+  "skills": "./skills"
+}
