@@ -6,6 +6,7 @@ import math
 import re
 from urllib.parse import parse_qs, urlsplit
 
+from . import opencli
 from .core import SearchError, batch, clean, new_item, now, put, validate_url
 
 BOOKING_TZ = timezone(timedelta(hours=8))
@@ -181,4 +182,18 @@ def normalize_rows(rows, command, limit, *, context, observed_at=None):
                    limitations=limitations, reason_codes=reasons if items or window or rows else ["no_match"])
     # Distinct trains and flights legitimately share the same list URL.
     result["items"] = items
+    return result
+
+
+def read(command, arguments, limit, *, context, options, diagnostic=None):
+    reason = None
+    try:
+        rows = opencli.adapter_rows("ctrip", command, *arguments, options=options, diagnostic=diagnostic)
+    except SearchError as error:
+        if error.code != "no_match":
+            raise
+        rows, reason = [], error.details.get("reason_code")
+    result = normalize_rows(rows, command, limit, context=context)
+    if reason:
+        result["reason_codes"].append(reason)
     return result

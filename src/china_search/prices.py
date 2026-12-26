@@ -11,14 +11,14 @@ from statistics import median
 import time
 
 from . import marketplace
-from .config import get_setting
+from .config import data_dir
 from .core import SearchError, batch, now
+
+RETRY_FAILED_S = 120
 
 
 def database_path():
-    configured = get_setting("CHINA_SEARCH_DATA_DIR")
-    root = Path(configured).expanduser() if configured else Path(__file__).resolve().parents[2] / "local-output"
-    return root / "price-history.sqlite3"
+    return data_dir() / "price-history.sqlite3"
 
 
 def connect(path=None):
@@ -191,16 +191,22 @@ def sample(watch_id, *, path=None):
                 db.execute("UPDATE price_runs SET completed_at=?,result=? WHERE id=?",
                            (now(), json.dumps(interrupted), existing["id"]))
                 existing = db.execute("SELECT * FROM price_runs WHERE id=?", (existing["id"],)).fetchone()
+            # A failed run collected nothing. Let it be repeated soon instead of blocking the whole interval.
+            failed = existing and json.loads(existing["result"]).get("status") not in ("partial", "insufficient_samples")
+            retry = failed and seconds - datetime.fromisoformat(existing["started_at"]).timestamp() >= RETRY_FAILED_S
             # A full interval since the previous start also guards slot boundaries.
-            if existing and (existing["slot"] == slot or seconds -
+            if existing and not retry and (existing["slot"] == slot or seconds -
                     datetime.fromisoformat(existing["started_at"]).timestamp() < config["interval_minutes"] * 60):
                 result = json.loads(existing["result"])
                 result.update(cached=True, is_new_observation=False)
                 db.execute("COMMIT")
                 return result
-            cursor = db.execute("INSERT INTO price_runs(watch_id,slot,started_at) VALUES (?,?,?)",
-                                (watch_id, slot, observed_at))
-            snapshot_id = cursor.lastrowid
+            if retry and existing["slot"] == slot:
+                snapshot_id = existing["id"]
+                db.execute("UPDATE price_runs SET started_at=?, completed_at=NULL, result=NULL WHERE id=?", (observed_at, snapshot_id))
+            else:
+                snapshot_id = db.execute("INSERT INTO price_runs(watch_id,slot,started_at) VALUES (?,?,?)",
+                                         (watch_id, slot, observed_at)).lastrowid
             previous_rows = db.execute("SELECT result FROM price_runs WHERE watch_id=? AND result IS NOT NULL "
                                        "ORDER BY id DESC LIMIT 100", (watch_id,)).fetchall()
             previous = next((result for value in previous_rows if

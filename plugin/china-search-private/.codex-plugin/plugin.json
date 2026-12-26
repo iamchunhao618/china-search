@@ -10,7 +10,7 @@
   },
   "apps": "./.app.json",
   "name": "china-search-private",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Private China Search workflows for local discovery and trip planning with connected read-only tools.",
   "author": {
     "name": "Workspace upload"

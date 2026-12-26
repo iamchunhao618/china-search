@@ -12,14 +12,16 @@ from unittest.mock import patch
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from china_search import opencli
+from support import OfflineRuntime
+from china_search import api, opencli, xiaohongshu
 from china_search.core import SearchError
 from china_search.transport import PublicReader
 
 
 @unittest.skipUnless(importlib.util.find_spec("mcp"), "optional MCP runtime is not installed")
-class PrivateMCPAcceptanceTests(unittest.TestCase):
+class PrivateMCPAcceptanceTests(OfflineRuntime, unittest.TestCase):
     def setUp(self):
+        super().setUp()
         from china_search import mcp_server
         self.mcp = mcp_server
         today = patch.object(mcp_server.ctrip, "booking_today", return_value=date(2026, 11, 11))
@@ -38,7 +40,7 @@ class PrivateMCPAcceptanceTests(unittest.TestCase):
             (self.mcp.ctrip_hotels, (12, "2026-11-16", "2026-11-14")),
             (self.mcp.ctrip_hotels, (12, "2026-11-14", "2026-11-14")),
         ]
-        with patch.object(self.mcp, "adapter_rows") as adapter:
+        with patch.object(opencli, "adapter_rows") as adapter:
             for tool, arguments in cases:
                 with self.subTest(tool=tool.__name__, arguments=arguments):
                     result = tool(*arguments)
@@ -56,7 +58,7 @@ class PrivateMCPAcceptanceTests(unittest.TestCase):
 
     def test_suggestions_and_hotels_publish_items_and_legacy_rows(self):
         suggestion = {"id": "4190936", "name": "南京博物院", "type": "sight", "cityId": 12}
-        with patch.object(self.mcp, "adapter_rows", return_value=[suggestion]):
+        with patch.object(opencli, "adapter_rows", return_value=[suggestion]):
             result = self.mcp.search("ctrip", "南京博物院", city="南京")
         self.assertEqual(result["items"][0]["title"], suggestion["name"])
         self.assertEqual(result["items"][0]["facts"]["cityId"], 12)
@@ -66,17 +68,19 @@ class PrivateMCPAcceptanceTests(unittest.TestCase):
 
         hotel = {"hotelId": "689773", "name": "样例酒店", "price": 192, "currency": "CNY",
                  "url": "https://hotels.ctrip.com/hotels/detail/?hotelid=689773"}
-        with patch.object(self.mcp, "adapter_rows", return_value=[hotel]) as adapter:
+        with patch.object(opencli, "adapter_rows", return_value=[hotel]) as adapter:
             result = self.mcp.ctrip_hotels(12, "2026-11-11", "2026-11-13")
-        adapter.assert_called_once_with("ctrip", "hotel-search", "12",
-                                        options=("--checkin", "2026-11-11", "--checkout", "2026-11-13", "--limit", "5"))
+        adapter.assert_called_once()
+        self.assertEqual(adapter.call_args.args, ("ctrip", "hotel-search", "12"))
+        self.assertEqual(adapter.call_args.kwargs["options"],
+                         ("--checkin", "2026-11-11", "--checkout", "2026-11-13", "--limit", "5"))
         self.assertEqual(result["query_context"]["checkin"], "2026-11-11")
         self.assertIn("date_unverified", result["reason_codes"])
         self.assertEqual(result["items"][0]["facts"]["display_price"]["amount"], 192)
         self.assertIsNone(result["observed_rows"][0]["price"])
         self.assertFalse(result["items"][0]["facts"]["availability_verified"])
         self.assertIsNone(result["items"][0]["facts"]["effective_dates"])
-        with patch.object(self.mcp, "adapter_rows", return_value=[]):
+        with patch.object(opencli, "adapter_rows", return_value=[]):
             self.assertEqual(self.mcp.ctrip_hotels(999999, "2026-11-11", "2026-11-13")["status"], "no_match")
 
     def test_flight_list_fixture_separates_airport_terminal_and_day_offset(self):
@@ -88,7 +92,7 @@ class PrivateMCPAcceptanceTests(unittest.TestCase):
             {**base, "airline": "另一航司", "arrivalTime": "01:10+1天", "arrivalAirport": "白云国际机场T2"},
             {**base, "arrivalAirport": "登机口", "terminal": "优惠"},
         ]
-        with patch.object(self.mcp, "adapter_rows", return_value=fixture):
+        with patch.object(opencli, "adapter_rows", return_value=fixture):
             result = self.mcp.ctrip_flight_round("HFE", "CAN", "2026-11-20", "2026-11-22")
         self.assertEqual(len(result["items"]), 3)  # shared query URL is not an entity ID
         first, second, third = (item["facts"] for item in result["items"])
@@ -110,7 +114,7 @@ class PrivateMCPAcceptanceTests(unittest.TestCase):
     def test_mismatching_query_url_drops_observation(self):
         row = {"airline": "海南航空", "price": 669,
                "url": "https://flights.ctrip.com/online/list/round-hfe-can?depdate=2026-11-19_2026-11-22"}
-        with patch.object(self.mcp, "adapter_rows", return_value=[row]):
+        with patch.object(opencli, "adapter_rows", return_value=[row]):
             result = self.mcp.ctrip_flight_round("HFE", "CAN", "2026-11-20", "2026-11-22")
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["items"], [])
@@ -122,15 +126,16 @@ class PrivateMCPAcceptanceTests(unittest.TestCase):
                 "seats": "二等座有票", "fromPrice": 69}
         morning = {**base, "trainNo": "G100", "departureTime": "6:53"}
         evening = {**base, "trainNo": "G101", "departureTime": "18:00"}
-        with patch.object(self.mcp, "adapter_rows", return_value=[morning, evening]) as adapter:
+        with patch.object(opencli, "adapter_rows", return_value=[morning, evening]) as adapter:
             result = self.mcp.ctrip_train("南京南", "合肥南", "2026-11-14", 2, "18:00", "22:00")
-        adapter.assert_called_once_with("ctrip", "train", "南京南", "合肥南",
-                                        options=("--date", "2026-11-14", "--limit", "50"))
+        adapter.assert_called_once()
+        self.assertEqual(adapter.call_args.args, ("ctrip", "train", "南京南", "合肥南"))
+        self.assertEqual(adapter.call_args.kwargs["options"], ("--date", "2026-11-14", "--limit", "50"))
         self.assertEqual([item["title"] for item in result["items"]], ["G101"])
         self.assertIsNone(result["observed_rows"][0]["seats"])
         self.assertNotIn("二等座有票", json.dumps(result, ensure_ascii=False))
         self.assertIn("time_window_coverage_unverified", result["reason_codes"])
-        with patch.object(self.mcp, "adapter_rows", return_value=[morning]):
+        with patch.object(opencli, "adapter_rows", return_value=[morning]):
             result = self.mcp.ctrip_train("南京南", "合肥南", "2026-11-14", 2, "18:00", "22:00")
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["items"], [])
@@ -138,28 +143,28 @@ class PrivateMCPAcceptanceTests(unittest.TestCase):
 
     def test_unknown_train_station_requires_upstream_evidence(self):
         error = opencli.command_error("COMMAND_EXEC", "unknown station", 1)
-        with patch.object(self.mcp, "adapter_rows", side_effect=error):
+        with patch.object(opencli, "adapter_rows", side_effect=error):
             result = self.mcp.ctrip_train("XYZ", "合肥南", "2026-11-14")
         self.assertEqual(result["status"], "no_match")
         self.assertIn("station_not_found", result["reason_codes"])
         error = opencli.command_error("COMMAND_EXEC", "Ctrip train page did not render train cards", 1)
-        with patch.object(self.mcp, "adapter_rows", side_effect=error):
+        with patch.object(opencli, "adapter_rows", side_effect=error):
             result = self.mcp.ctrip_train("XYZ", "合肥南", "2026-11-14")
         self.assertEqual(result["status"], "results_unverified")
 
-    def test_bilibili_retries_only_typed_transient_failures(self):
-        row = {"title": "样例视频", "url": "https://www.bilibili.com/video/BV1Rb421E7ny/"}
+    def test_adapter_retries_only_typed_transient_failures(self):
+        row = {"name": "样例餐厅", "shop_id": "l7OiZAvzzmuws8as", "url": "https://www.dianping.com/shop/l7OiZAvzzmuws8as"}
         transient = opencli.command_error("COMMAND_EXEC", "fetch failed, ECONNRESET", 1)
-        with patch.object(self.mcp, "adapter_rows", side_effect=[transient, [row]]) as adapter, \
-             patch.object(self.mcp, "sleep"), self.assertLogs(self.mcp.logger, "WARNING") as logs:
-            result = self.mcp.search("bilibili", "私有测试关键词")
+        with patch.object(opencli, "run_command", side_effect=[transient, [row]]) as adapter, \
+             patch.object(opencli, "sleep"), self.assertLogs(opencli.logger, "WARNING") as logs:
+            result = self.mcp.search("dianping", "私有测试关键词", city="合肥")
         self.assertEqual(adapter.call_count, 2)
-        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["items"][0]["title"], "样例餐厅")
         self.assertEqual(result["diagnostics"]["attempts"], 2)
         self.assertNotIn("私有测试关键词", "\n".join(logs.output))
         gate = opencli.command_error("AUTH_REQUIRED", "captcha", 77)
-        with patch.object(self.mcp, "adapter_rows", side_effect=gate) as adapter, self.assertLogs(self.mcp.logger):
-            result = self.mcp.search("bilibili", "南京旅游攻略")
+        with patch.object(opencli, "run_command", side_effect=gate) as adapter, self.assertLogs(opencli.logger):
+            result = self.mcp.search("dianping", "南京菜", city="合肥")
         adapter.assert_called_once()
         self.assertEqual(result["status"], "verification_required")
         self.assertEqual(result["errors"][0]["failure_stage"], "platform")
@@ -167,7 +172,7 @@ class PrivateMCPAcceptanceTests(unittest.TestCase):
     def test_xiaohongshu_latest_remains_unverified(self):
         row = {"title": "样例", "url": "https://www.xiaohongshu.com/explore/123456789012345678901234",
                "published_at": "10-30"}
-        with patch.object(self.mcp, "xhs_page_rows", return_value=[row]):
+        with patch.object(xiaohongshu, "search_page", return_value=[row]):
             result = self.mcp.search("xiaohongshu", "南京攻略", latest=True)
         self.assertEqual(result["requested_sort"], "latest")
         self.assertIsNone(result["applied_sort"])
@@ -193,7 +198,7 @@ class PrivateMCPAcceptanceTests(unittest.TestCase):
                   "address": "样例路1号", "rating": 4.6, "review_count_raw": "1.2万", "price": 80}
         with patch.object(opencli, "command_prefix", return_value=["opencli"]), \
              patch.object(opencli, "run_command", side_effect=[{"url": url}, fields, {}]) as browser, \
-             patch.object(self.mcp.api, "fetch") as navigate:
+             patch.object(api, "fetch") as navigate:
             result = self.mcp.fetch(url, from_open_tab=True)
         navigate.assert_not_called()
         self.assertEqual([call.args[1][3] for call in browser.call_args_list], ["bind", "eval", "unbind"])
@@ -272,7 +277,7 @@ class TransportAndOpenCLITests(unittest.TestCase):
     def test_opencli_distinguishes_bridge_timeout_and_malformed_json(self):
         self.assertEqual(opencli.command_error("BROWSER_CONNECT", "", 69).details["failure_stage"], "browser_bridge")
         self.assertEqual(opencli.command_error("TIMEOUT", "", 75).code, "opencli_timeout")
-        with patch.object(opencli.subprocess, "run", return_value=CompletedProcess([], 0, stdout=b"invalid json")):
+        with patch.object(opencli, "diagnostic_process", return_value=CompletedProcess([], 0, stdout=b"invalid json")):
             with self.assertRaises(SearchError) as captured:
                 opencli.run_command(["opencli"], ["bilibili", "search"])
         self.assertEqual(captured.exception.code, "parser_changed")

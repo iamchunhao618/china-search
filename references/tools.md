@@ -1,43 +1,36 @@
 # 工具选择与调用
 
-随包 Python 用于已封装的稳定能力，OpenCLI/已授权浏览器用于站内动态页面，宿主网页工具用于可检索的公开来源。优先当前已连接且能完成任务的专用工具，不为一次查询自动安装新服务。以下 OpenCLI 参数以本机2.0.2帮助为依据，换版本先运行相应 `--help`。
+随包 Python 通过本机 Edge 读取站点，会自己处理浏览器启动、排队、重试和清理。优先用它，再考虑直接调用 OpenCLI 或宿主网页工具。以下 OpenCLI 参数以本机 2.0.2 帮助为依据，换版本先运行相应 `--help`。
 
 ## 能力地图
 
-| 任务 | 优先入口 | 需要进一步核实 |
+| 任务 | 入口 | 需要进一步核实 |
 | --- | --- | --- |
-| 点评城市商家搜索/详情 | 随包 `search --platform dianping --city` / `fetch` | 逐条评价另在可见页面读，评分和评价数不是评论内容 |
-| 小红书近期发现/正文 | 本机 OpenCLI `xiaohongshu search` / `note`，或已授权浏览器 | 发布日期、排序是否实际生效，图文中的图片信息 |
-| 携程机票/火车/酒店 | 本机 OpenCLI `ctrip` 对应只读命令或页面 | 适用日期、产品条件、库存和总价；随包Python未封装票价 |
-| 携程游记正文 | 随包 `fetch` | 体验日期与当前产品规则不同 |
-| 景点/门票 | `ctrip attraction`发现 → 浏览器读具体产品页 | 列表评分不等于门票价格与库存 |
-| 高德地点/附近/路线 | 随包 `search --platform amap` / `route`，或已连接的官方地图工具 | Key/覆盖区域、同名地点、交通方式和时间口径 |
-| B站搜索/简介 | OpenCLI `bilibili search` → 随包 `fetch` | 默认没有字幕，也没有观看视频 |
+| 小红书发现/正文 | `search --platform xiaohongshu` / `fetch` | 发布日期、图片里的信息。`--latest` 只表达意图，站内排序未确认 |
+| 知乎经验与观点 | `search --platform zhihu` / `fetch` | 问题页只含首屏回答，不代表全部观点 |
+| 豆瓣书影音 | `search --platform douban` / `fetch` | 一次只查一类，搜索词里写明图书、电影或音乐。未登录很容易限流 |
+| 贴吧讨论 | `search --platform tieba` / `fetch` | 只含前几楼，注意帖子年份 |
+| B站搜索/简介 | `search --platform bilibili` / `fetch` | 默认没有字幕，也没有观看视频。结果可能不相关 |
+| 点评商家搜索/详情 | `search --platform dianping --city` / `fetch` | 逐条评价另在可见页面读，评分和评价数不是评论内容 |
+| 闲鱼、淘宝商品 | `search --platform xianyu` 或 `taobao` / `fetch` | 见 [购物与监控](shopping.md) |
+| 携程机票/火车/酒店 | 本机 OpenCLI `ctrip` 对应只读命令或页面 | 适用日期、产品条件、库存和总价 |
+| 携程游记正文 | `fetch` | 体验日期与当前产品规则不同 |
+| 景点/门票 | `ctrip attraction` 发现 → 浏览器读具体产品页 | 列表评分不等于门票价格与库存 |
+| 高德地点/附近/路线 | `search --platform amap` / `route` | Key、覆盖区域、同名地点、交通方式和时间口径 |
 
-`doctor` 只做本机检查；确实要使用OpenCLI且连接情况未知时，再运行 `opencli doctor`。在Edge或Chrome的用户授权profile使用Browser Bridge；缺连接时说明具体缺项。不要导出会话。Python的 `search --provider native` / `plan` 返回交接计划，Agent还需实际搜索。
+一次只运行一条站点命令。浏览器按顺序处理，同时发起多条只会排队。
 
-## 小红书：最新发现和页面回退
+## 读取失败时
 
-```powershell
-opencli xiaohongshu search '合肥 新店 聚餐' --sort latest --publish-time half-year --limit 8 --trace off -f json
-opencli xiaohongshu note '从实际结果取得的完整笔记URL' --trace off -f json
-```
+先看 `status` 和 `errors[0].suggestion`：
 
-`half-year` 是平台筛选范围，不等于近30天；读取结果日期后再按场景筛选。没有近期结果要说明扩窗，不能把综合排序改称最新。
+- `login_required`、`verification_required`：请用户在 Edge 中完成，再重试一次。
+- `rate_limited`：停止该站点，换其他来源。本机会暂停访问 3 分钟。
+- `opencli_unavailable`：看 `reason_code`。`extension_not_connected` 表示 Edge 里的扩展没有启用。
+- `opencli_timeout`：程序已经重试过，不要循环重试。
+- `parser_changed`：站点可能改版，改用原页或其他来源。
 
-实测曾遇新版页面导致 `search_input_not_available`。这是搜索框适配失败，不等于登录失效：
-
-1. 用独立会话打开原站，再用 `state` 观察当前页面；若遇登录、验证或拒绝就停止该路径。
-2. 从当前观察找到真正可见的搜索框，可能是 `input` 或 `textarea`。使用 `fill` 和 `keys Enter` 搜索，再检查结果页标题和关键词。不要盲目重试固定选择器；以前出现过的 `#search-input-in-feeds` 只能作为线索。
-3. 核实“笔记”结果及排序/日期筛选是否生效，用 `extract` 读取结果，从真实链接进入详情。`note` 可能需要结果链接上的访问参数，限当前读取使用；公开输出用规范链接和标题，不复制参数日志。
-4. 只读当前需要的少量笔记，结束后关闭或释放自己创建的会话。页面回退成功不等于内置适配命令已修复。
-
-```powershell
-opencli browser open 'https://www.xiaohongshu.com/' --session china-search-task --window background
-opencli browser state --session china-search-task
-```
-
-后续动作依照实际 `state` 与本机 `browser fill/keys/extract --help`，不是照抄旧页面索引。宿主网页搜索查不到小红书笔记时，可尝试已授权站内页面；不要用无关站点摘要伪装成小红书笔记。
+`doctor` 会检查 OpenCLI 和浏览器连接。不要导出会话，也不要用无关站点的摘要代替站内内容。
 
 ## 携程：具体日期与条件
 
@@ -61,7 +54,6 @@ opencli ctrip attraction 携程城市ID --limit 5 --trace off -f json
 ```text
 <技能入口> route --origin 经度,纬度 --destination 经度,纬度 --mode walking
 <技能入口> route --origin 经度,纬度 --destination 经度,纬度 --mode transit --city 合肥 --date YYYY-MM-DD --time HH:MM
-opencli bilibili search '目的地 历史 介绍' --limit 5 --trace off -f json
 ```
 
 高德参数与预计时间限制见 [地图接口说明](../docs/amap.md)，字段契约见 [CLI契约](../docs/cli-contract.md)。官方路线接口需要 `AMAP_API_KEY`；公交的城市不是携程城市ID。跨平台来源可用 `ingest` 整理，当前程序不自动执行实体合并或排名。

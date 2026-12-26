@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>China Search</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="bar">
+  <a class="brand" href="#search"><img src="/icon.svg" alt="" width="22" height="22">China Search</a>
+  <nav aria-label="页面">
+    <a href="#search" data-tab="search">搜索</a>
+    <a href="#prices" data-tab="prices">价格监控</a>
+    <a href="#recent" data-tab="recent">搜索记录</a>
+  </nav>
+  <button type="button" id="link" class="link" aria-live="polite"><i class="dot"></i><span>正在检查</span></button>
+</header>
+
+<main>
+<section id="view-search">
+  <form id="form" class="query" role="search">
+    <div class="field">
+      <input id="q" name="q" type="search" maxlength="250" autocomplete="off" spellcheck="false" placeholder="搜索内容，或粘贴一条笔记、回答、视频、商品链接" aria-label="搜索内容或链接">
+      <input id="city" name="city" type="text" maxlength="30" autocomplete="off" placeholder="城市（可选）" aria-label="城市">
+      <button type="submit" class="primary" id="go">搜索</button>
+    </div>
+    <fieldset class="sites" id="sites"><legend class="sr">选择站点</legend></fieldset>
+  </form>
+  <div class="desk" id="desk">
+    <div id="results" class="results" aria-live="polite"></div>
+    <aside id="reader" class="reader" aria-label="原文" tabindex="-1" hidden></aside>
+  </div>
+</section>
+
+<section id="view-prices" hidden>
+  <div class="head"><h1>价格监控</h1><button type="button" id="new-watch">新建监控</button></div>
+  <p class="note">记录闲鱼和淘宝的挂牌价样本。挂牌价不等于成交价，规格、成色和运费需要自己核对。打开页面时手动采样，或让 ChatGPT 的定时任务调用。</p>
+  <form id="watch-form" class="panel grid" hidden>
+    <label>平台<select name="platform"><option value="xianyu">闲鱼</option><option value="taobao">淘宝</option></select></label>
+    <label class="wide">商品关键词或链接<input name="target" required maxlength="2000" placeholder="例如 Switch OLED 日版"></label>
+    <label>标题必须包含<input name="required" maxlength="300" placeholder="用空格分开"></label>
+    <label>标题排除<input name="excluded" maxlength="300" placeholder="例如 维修 求购"></label>
+    <label>最低价<input name="min" type="number" min="0" step="0.01" inputmode="decimal"></label>
+    <label>最高价<input name="max" type="number" min="0" step="0.01" inputmode="decimal"></label>
+    <label>目标价<input name="goal" type="number" min="0" step="0.01" inputmode="decimal"></label>
+    <label>最短采样间隔<select name="interval"><option value="1440">1 天</option><option value="720">12 小时</option><option value="360">6 小时</option><option value="60">1 小时</option><option value="10080">7 天</option></select></label>
+    <div class="actions wide"><button class="primary">保存</button><button type="button" id="cancel-watch">取消</button><span class="error" role="alert"></span></div>
+  </form>
+  <div id="watches"></div>
+</section>
+
+<section id="view-recent" hidden>
+  <div class="head"><h1>搜索记录</h1><button type="button" id="clear">清空记录和缓存</button></div>
+  <p class="note">结果只保存在本机，最多 30 天。点开可以直接看当时的结果，不会重新访问站点。</p>
+  <div id="recent"></div>
+</section>
+</main>
+<div id="toast" class="toast" role="status" hidden></div>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

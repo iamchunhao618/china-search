@@ -14,7 +14,7 @@ def build_release(output_dir=None):
     example = (ROOT / ".env.example").read_text(encoding="utf-8-sig")
     for line in example.splitlines():
         line = line.strip()
-        if line and not line.startswith("#") and not re.fullmatch(r"(?:AMAP_API_KEY|TAVILY_API_KEY)=", line):
+        if line and not line.startswith("#") and not re.fullmatch(r"(?:AMAP_API_KEY|TAVILY_API_KEY|CHINA_SEARCH_VISION_API_KEY)=", line):
             raise ValueError("Release .env.example must contain blank key entries only.")
     version = re.search(r'^__version__ = "([^"]+)"', (ROOT / "src/china_search/__init__.py").read_text(),
                         re.MULTILINE).group(1)
@@ -23,8 +23,11 @@ def build_release(output_dir=None):
                                    "docs/browser-search.md", "references/dining.md", "references/travel.md",
                                    "references/outings.md", "references/learning.md", "references/evidence.md",
                                    "references/tools.md", "references/shopping.md", "docs/marketplaces.md",
-                                   "docs/xiaohongshu-0.2.1.md")]
+                                   "docs/xiaohongshu-0.2.1.md", "docs/local-video.md", "scripts/setup-local-video.ps1",
+                                   "docs/reliability.md", "pyproject.toml",
+                                   "scripts/china_search_mcp.py", "start-china-search.cmd")]
     files.extend(path.relative_to(ROOT) for path in (ROOT / "src/china_search").glob("*.py"))
+    files.extend(path.relative_to(ROOT) for path in (ROOT / "src/china_search/webui").iterdir() if path.is_file())
     output_dir = Path(output_dir) if output_dir is not None else ROOT / "dist"
     output_dir.mkdir(parents=True, exist_ok=True)
     archive = output_dir / f"china-search-{version}.zip"

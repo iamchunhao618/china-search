@@ -62,25 +62,77 @@ def local_port():
         return listener.getsockname()[1]
 
 
-def wait_for_server(process, port):
+def server_answers(port):
+    """Ask the local MCP server for its name. Any other listener on the port does not count."""
     request = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "local-check", "version": "1"},
     }})
-    deadline = monotonic() + 12
+    connection = HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        connection.request("POST", "/mcp", request,
+                           {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+        reply = connection.getresponse()
+        return reply.status == 200 and json.load(reply).get("result", {}).get("serverInfo", {}).get("name") == "China Search"
+    except (OSError, ValueError, AttributeError):
+        return False
+    finally:
+        connection.close()
+
+
+def wait_for_server(process, port):
+    deadline = monotonic() + 20
     while process.poll() is None and monotonic() < deadline:
-        connection = HTTPConnection("127.0.0.1", port, timeout=1)
-        try:
-            connection.request("POST", "/mcp", request,
-                               {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
-            reply = connection.getresponse()
-            if reply.status == 200 and json.load(reply).get("result", {}).get("serverInfo", {}).get("name") == "China Search":
-                return
-        except (OSError, ValueError):
-            pass
-        finally:
-            connection.close()
+        if server_answers(port):
+            return
         sleep(0.2)
     raise RuntimeError("本机 China Search MCP 未启动成功。")
+
+
+class Supervised:
+    """One child process that is started again after it exits, with growing pauses."""
+
+    def __init__(self, label, start):
+        self.label, self.start = label, start
+        self.process, self.started, self.quick_exits = None, 0.0, 0
+
+    def launch(self):
+        self.process, self.started = self.start(), monotonic()
+
+    def revive(self, reason):
+        """Replace the child. Repeated exits right after start mean a setup fault, not a hiccup."""
+        self.quick_exits = 0 if monotonic() - self.started > STEADY_S else self.quick_exits + 1
+        if self.quick_exits >= MAX_QUICK_EXITS:
+            raise RuntimeError(f"{self.label}连续 {MAX_QUICK_EXITS} 次启动后很快退出，已停止。请检查上方输出和 .env 配置。")
+        stop_process(self.process)
+        pause = min(60, 2 ** (self.quick_exits + 1))
+        print(f"{self.label}{reason}，{pause} 秒后自动重启。", flush=True)
+        sleep(pause)
+        self.launch()
+
+
+STEADY_S, MAX_QUICK_EXITS, HEALTH_EVERY_S, HEALTH_FAILURES = 120, 5, 30, 3
+
+
+def supervise(server, tunnel, port):
+    """Keep both children running. The server keeps its port, so the tunnel can stay connected."""
+    server.launch()
+    wait_for_server(server.process, port)
+    print("China Search 本机服务已就绪，正在连接私有隧道。", flush=True)
+    tunnel.launch()
+    checked, failures = monotonic(), 0
+    while True:
+        sleep(0.5)
+        if server.process.poll() is not None:
+            server.revive("已退出")
+            failures = 0
+        elif monotonic() - checked >= HEALTH_EVERY_S:
+            checked = monotonic()
+            failures = 0 if server_answers(port) else failures + 1
+            if failures >= HEALTH_FAILURES:
+                server.revive("没有响应")
+                failures = 0
+        if tunnel.process.poll() is not None:
+            tunnel.revive("已断开")
 
 
 def run_bridge(tunnel_client):
@@ -102,25 +154,19 @@ def run_bridge(tunnel_client):
     port = local_port()
     server_environment = dict(os.environ)
     server_environment.pop("CONTROL_PLANE_API_KEY", None)
-    process = subprocess.Popen([sys.executable, "-X", "utf8", str(ROOT / "scripts/china_search_mcp.py"),
-                                "--transport", "streamable-http", "--port", str(port)], env=server_environment)
+    server = Supervised("本机 MCP 服务", lambda: subprocess.Popen(
+        [sys.executable, "-X", "utf8", str(ROOT / "scripts/china_search_mcp.py"), "--transport", "streamable-http",
+         "--port", str(port)], env=server_environment))
+    tunnel = Supervised("私有隧道", lambda: subprocess.Popen(
+        [str(tunnel_client), "run", "--mcp.server-url", f"http://127.0.0.1:{port}/mcp", "--control-plane.tunnel-id", tunnel_id,
+         "--control-plane.api-key", "env:CONTROL_PLANE_API_KEY", "--health.listen-addr", "127.0.0.1:0"],
+        env=dict(os.environ, CONTROL_PLANE_API_KEY=key)))
     try:
-        wait_for_server(process, port)
-        print("China Search 本机服务已就绪，正在连接私有隧道。", flush=True)
-        tunnel = subprocess.Popen([str(tunnel_client), "run", "--mcp.server-url", f"http://127.0.0.1:{port}/mcp",
-                                   "--control-plane.tunnel-id", tunnel_id, "--control-plane.api-key",
-                                   "env:CONTROL_PLANE_API_KEY", "--health.listen-addr", "127.0.0.1:0"],
-                                  env=dict(os.environ, CONTROL_PLANE_API_KEY=key))
-        try:
-            while process.poll() is None and tunnel.poll() is None:
-                sleep(0.5)
-            if process.poll() is not None:
-                raise RuntimeError("本机 MCP 服务已退出，私有隧道随即停止。")
-            return tunnel.returncode
-        finally:
-            stop_process(tunnel)
+        supervise(server, tunnel, port)
     finally:
-        stop_process(process)
+        for child in (tunnel, server):
+            if child.process:
+                stop_process(child.process)
 
 
 def stop_process(process):
@@ -146,7 +192,8 @@ def main():
         if args.command == "build":
             print(build_plugin(args.app_id))
             return 0
-        return run_bridge(args.tunnel_client.resolve())
+        run_bridge(args.tunnel_client.resolve())
+        return 0
     except (RuntimeError, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 3

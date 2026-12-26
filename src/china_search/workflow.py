@@ -11,7 +11,8 @@ def choose_platforms(query: str, requested: str) -> list[str]:
     if requested != "auto":
         return [requested]
     explicit = [p for p, pattern in {
-        "xiaohongshu": r"小红书|xiaohongshu|rednote",
+        "xiaohongshu": r"小红书|xiaohongshu|rednote", "zhihu": r"知乎|zhihu",
+        "douban": r"豆瓣|douban", "tieba": r"贴吧|tieba",
         "dianping": r"点评|dianping", "ctrip": r"携程|ctrip|trip\.com",
         "bilibili": r"b站|bilibili|哔哩",
         "xianyu": r"闲鱼|xianyu|goofish", "taobao": r"淘宝|天猫|taobao|tmall",
@@ -19,12 +20,14 @@ def choose_platforms(query: str, requested: str) -> list[str]:
     if explicit:
         return explicit
     if re.search(r"教程|视频|字幕|STM|显微镜|原理", query, re.I):
-        return ["bilibili"]
+        return ["bilibili", "zhihu"]
     if re.search(r"餐厅|餐馆|吃饭|差评|人均|探店", query):
         return ["dianping", "xiaohongshu"]
     if re.search(r"攻略|景点|酒店|旅行|旅游|黄山|日游", query):
         return ["ctrip", "xiaohongshu"]
-    return ["xiaohongshu", "ctrip"]
+    if re.search(r"书评|影评|电影|电视剧|剧集|小说|专辑|番剧|纪录片|读后感|好看的书", query):
+        return ["douban", "zhihu"]
+    return ["xiaohongshu", "zhihu", "bilibili"]
 
 
 def plan(query: str, requested="auto", city=None, limit=3) -> dict:

@@ -12,12 +12,12 @@ def route(origin, destination, *, mode="walking", city=None, destination_city=No
 
 
 def search(query: str, platform="auto", *, provider="auto", limit=3, city=None, city_id=None, headful=False,
-           near=None, location=None, radius=3000, poi_types=None):
+           near=None, location=None, radius=3000, poi_types=None, diagnostic=None):
     if platform in ("xianyu", "taobao"):
         if provider not in ("auto", "opencli") or any(value is not None for value in (city_id, near, location, poi_types)):
             raise SearchError("invalid_input", "闲鱼/淘宝搜索使用 OpenCLI，位置坐标参数不适用。")
         from .marketplace import search_products
-        return search_products(query, platform, limit=limit, city=city)
+        return search_products(query, platform, limit=limit, city=city, diagnostic=diagnostic)
     if platform == "amap" or provider == "amap":
         if platform not in ("auto", "amap") or provider not in ("auto", "amap") or city_id is not None:
             raise SearchError("invalid_input", "高德搜索请指定 platform=amap，城市使用 city 参数。")
@@ -38,7 +38,7 @@ def search(query: str, platform="auto", *, provider="auto", limit=3, city=None, 
         if search_plan["platforms"] == ["dianping"] and target_city:
             from .opencli import FALLBACK_CODES, search_dianping
             try:
-                return search_dianping(search_plan, target_city, limit)
+                return search_dianping(search_plan, target_city, limit, diagnostic)
             except SearchError as error:
                 if provider == "opencli" or error.code not in FALLBACK_CODES:
                     raise
@@ -57,14 +57,14 @@ def search(query: str, platform="auto", *, provider="auto", limit=3, city=None, 
     raise SearchError("invalid_input", "未知搜索 provider。")
 
 
-def fetch(url: str, *, backend="auto", headful=False, body_limit=12000, comment_limit=5):
+def fetch(url: str, *, backend="auto", headful=False, body_limit=12000, comment_limit=5, diagnostic=None):
     from .core import validate_url
     checked, platform = validate_url(url)
     if platform in ("xianyu", "taobao"):
         if backend not in ("auto", "opencli"):
             raise SearchError("invalid_input", "商品详情请使用 OpenCLI 后端。")
         from .marketplace import fetch_product
-        return fetch_product(checked)
+        return fetch_product(checked, diagnostic)
     if backend == "browser":
         from .browser import browser_fetch
         return browser_fetch(url, headful=headful, body_limit=body_limit, comment_limit=comment_limit)
@@ -78,7 +78,7 @@ def fetch(url: str, *, backend="auto", headful=False, body_limit=12000, comment_
         route = detail_route(url)
         if route:
             try:
-                return fetch_detail(route, body_limit=body_limit)
+                return fetch_detail(route, body_limit=body_limit, diagnostic=diagnostic)
             except SearchError as error:
                 if backend == "opencli" or error.code not in FALLBACK_CODES:
                     raise

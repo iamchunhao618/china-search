@@ -80,3 +80,13 @@ def load_settings(names=KEYS):
 
 def get_setting(name):
     return load_settings((name,))["values"].get(name, "")
+
+
+def data_dir():
+    configured = get_setting("CHINA_SEARCH_DATA_DIR")
+    return Path(configured).expanduser() if configured else Path(__file__).resolve().parents[2] / "local-output"
+
+
+def enabled(name, default=True):
+    value = get_setting(name).strip().lower()
+    return default if not value else value not in ("0", "false", "no", "off")

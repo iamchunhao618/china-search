@@ -1,113 +1,119 @@
-# China Search · 场景搜索 Skill + Python
+# China Search
 
-面向小红书、大众点评、携程、B站、高德、闲鱼和淘宝的检索工作流。**0.5.1** 修复小红书的前置等待流程，加入阶段诊断、清理确认和一次受限重试，私有插件升级至0.2.1。参数及定时任务配合见 [商品与监控](docs/marketplaces.md)，修复证据见 [小红书验收](docs/xiaohongshu-0.2.1.md)。
+在本机用你自己的 Edge 搜索小红书、知乎、豆瓣、贴吧、B 站、大众点评、携程、高德、闲鱼和淘宝，并直接阅读原文。
 
-Codex 中可选择 `$china-search`，例如「用 `$china-search` 找科大东区附近的江西菜」。技能通过相对路径调用随包 CLI，安装后的使用不依赖开发项目的位置。
+同一套功能有四个入口：本机网页、命令行、Codex 技能和 ChatGPT 私有插件。所有站点读取都是只读的。
 
-## 0.4.0 场景策略
+当前版本 0.6.0，适用于 Windows 和 Microsoft Edge。
 
-| 场景 | 实际工作方式 |
-| --- | --- |
-| 和朋友聚餐、网红餐馆、正宗当地菜 | 小红书发现近期候选，点评核分店/预算/评价，高德比较指定起点的路线 |
-| 旅行策划、机酒、火车、门票 | 携程查具体条件，小红书补玩法，地图排动线，点评补餐馆，按需补B站介绍 |
-| 约会、Citywalk、雨天、亲子、周末 | 区分场所类别、当日适用规则和体力需求，串成片区内可执行的安排 |
-| 历史科普、教程、出行前预习 | B站筛主题、作者、时长与内容层级，按需补一手来源 |
+## 开始使用
 
-例如可以直接说：
+先准备：
 
-- 「周六4个人从科大东区出发，人均100，找最近比较火、适合聊天的餐馆，帮我对比点评评价和公交时间。」
-- 「下个月从合肥去南京玩两天，比较火车和住宿，安排小红书上的打卡点、当地菜，再找两条B站介绍视频。」
-- 「这周末合肥下雨的话，安排一个不太累的室内约会，吃饭加看展。」
+1. [Python 3.11 或更高版本](https://www.python.org/downloads/)。
+2. [Node.js](https://nodejs.org/)，然后安装 OpenCLI。
 
-场景入口在 [SKILL.md](SKILL.md)，详细策略按需读取 [聚餐](references/dining.md)、[旅行](references/travel.md)、[出游](references/outings.md)、[视频](references/learning.md)。工具分工和小红书页面搜索回退见 [调用说明](references/tools.md)。策略不会把小红书点赞当口碑、把点评评价数当已读评论，或把地图直线距离当步行时间。携程动态票价通过本机OpenCLI/浏览器读取，随包Python没有统一票价封装。
+   ```powershell
+   npm install -g @jackwener/opencli@2.0.2
+   ```
 
-## 安装到其他项目
+3. 在 Edge 中安装并启用 [OpenCLI Browser Bridge](https://opencli.info/docs/guide/browser-bridge.html)。
 
-从 [GitHub Releases](https://github.com/iamchunhao618/china-search/releases/tag/v0.5.1) 下载 `china-search-0.5.1.zip`。在目标项目的 PowerShell 中运行以下命令。
+然后下载本项目：
 
 ```powershell
-New-Item -ItemType Directory -Path '.agents\skills' -Force | Out-Null
-Expand-Archive -LiteralPath '下载位置\china-search-0.5.1.zip' -DestinationPath '.agents\skills' -Force
-& '.\.agents\skills\china-search\china-search.ps1' doctor
+git clone https://github.com/iamchunhao618/china-search.git
 ```
 
-解压后应存在 `.agents/skills/china-search/SKILL.md`。首次使用复制同目录 `.env.example` 为 `.env`，填写 `AMAP_API_KEY=你的高德Web服务Key` 即可；修改后下次调用自动生效。升级不覆盖已有 `.env`。跨系统可用 Python 3.11+ 直接运行随包的 `scripts/china_search.py`。缺依赖时在相同解释器环境中安装 `requirements.txt`。OpenCLI 与 Browser Bridge 按使用环境单独安装。[Codex 技能说明](https://learn.chatgpt.com/docs/build-skills)
+双击文件夹里的 `start-china-search.cmd`。第一次会创建 Python 环境，需要联网，约一分钟，之后直接打开搜索页面。
 
-需要重建 release 时运行 `python scripts/build_release.py`。ZIP 仅包含明确列出的技能、运行代码和相关说明，附 SHA-256 校验文件。
+页面右上角显示“Edge 已连接”就可以搜索。Edge 没有打开时，搜索会自动启动它。
 
-项目内的 [工作流说明](docs/china-search-skill-draft.md) 可供其他环境参考。
+使用高德时，把 `.env.example` 复制为 `.env`，填写 Web 服务类型的 `AMAP_API_KEY`。其他站点不需要 Key。
 
-## 快速运行
+## 0.6.0 更新
 
-Windows 包装入口会查找 Python 3.11 或更高版本。需要手动指定解释器时，可在当前终端设置环境变量。
+- **检索更稳定。** 修复了多个 Edge 用户配置同时连接时搜索成批失败的问题。页面读取不再等待整页加载，Edge 没有运行时自动启动，同时到达的查询会排队。
+- **新增站点。** 知乎、贴吧和豆瓣，其中豆瓣搜索尚未验证成功。
+- **新增本机搜索页面。** 可以搜索多个站点、阅读原文、监控价格和查看记录。
+- **一次查多个站点。** MCP 新增 `search_many`，会列出每个站点的结果和失败原因。
+- **本机缓存。** 10 分钟内的相同查询直接返回。读取失败时可能显示 24 小时内的旧结果，并明确标记。
+- **视频画面。** 可查看 B 站视频的预览画面，也可以分析本机视频文件。
+- **ChatGPT 隧道自动重启。** 本机服务或隧道意外退出后会重新启动。
 
-```powershell
-$env:CHINA_SEARCH_PYTHON = 'C:\Path\To\Python\python.exe'
-```
+从旧版本更新后，ChatGPT 用户需要重启 `start-china-search-tunnel.cmd`，再在应用设置里点「刷新工具」。
 
-首次从源码运行时，使用同一个 Python 解释器执行 `python -m pip install -r requirements.txt` 安装依赖。
+## 页面能做什么
+
+- **搜索。** 选择站点后逐个读取，先完成的先显示。没有选择站点时，会按问题自动选择。
+- **阅读原文。** 点一条结果，右侧显示正文、评论和来源链接。也可以把一条链接直接粘贴到搜索框。
+- **价格监控。** 记录闲鱼和淘宝的挂牌价样本，查看变化和低于目标价的商品。
+- **搜索记录。** 重新打开最近的结果，不会再次访问站点。
+
+页面只监听 `127.0.0.1`，其他设备和其他网站都不能调用。
+
+## 站点支持
+
+| 站点 | 搜索 | 原文 | 说明 |
+| --- | --- | --- | --- |
+| 小红书 | ✓ | 正文、最多 5 条可见评论 | 不读取图片里的文字 |
+| 知乎 | ✓ | 问题的首屏回答、单个回答、专栏文章 | |
+| 豆瓣 | 图书、影视或音乐 | 评分、简介、热门短评 | 未登录时限制很严，搜索尚未验证成功 |
+| 贴吧 | ✓ | 主楼和前 10 楼左右 | |
+| B 站 | ✓ | 简介、数据、分 P 和预览画面 | 不读取字幕 |
+| 大众点评 | ✓，需要城市 | 商家信息 | 详情可能要求人工验证 |
+| 携程 | 地点联想 | 游记正文 | 火车、机票、酒店候选见 MCP 工具 |
+| 高德 | 地点和周边 | 路线 | 需要 Key |
+| 闲鱼、淘宝 | ✓ | 商品信息 | 通常需要先登录 |
+
+登录和验证由你在 Edge 中完成，程序不保存密码，也不处理验证码。以前为什么经常失败、现在怎么处理、每个站点的实测耗时，见 [读取稳定性](docs/reliability.md)。
+
+### 已知限制
+
+- 豆瓣未登录时很容易被限流，闲鱼需要先登录，淘宝在 0.6.0 中没有重新实测。
+- 站点改版后可能读不到内容，会返回 `parser_changed`。
+- 微博、抖音、微信公众号、京东和什么值得买试过但读不到内容，没有接入。
+
+## 命令行
 
 ```powershell
 .\china-search.ps1 doctor
+.\china-search.ps1 ui
+.\china-search.ps1 search "机械键盘 入门" --platform zhihu
 .\china-search.ps1 search "粤菜" --platform dianping --city "合肥"
 .\china-search.ps1 search "江西菜" --platform amap --city "合肥" --near "中国科学技术大学东校区" --types 050000
-.\china-search.ps1 route --origin '117.267,31.836' --destination '117.28,31.85' --mode walking
-.\china-search.ps1 fetch "https://you.ctrip.com/travels/huangshan19/4032520.html"
-.\china-search.ps1 fetch "https://www.bilibili.com/video/BV16v411B7Lb/" --backend opencli
+.\china-search.ps1 fetch "https://www.bilibili.com/video/BV16v411B7Lb/"
+.\china-search.ps1 analyze-video "C:\Videos\demo.mp4"
+.\china-search.ps1 clear-cache
 ```
 
-`fetch` 默认优先用 OpenCLI 读取大众点评商家、B 站 BV 视频元数据和携程游记。其他 URL 或 OpenCLI 未安装、未连通时用公开 HTTP。指定 `--backend http` 可直接读取公开页。目标站要求登录、验证或拒绝时停止。
+`analyze-video` 需要 FFmpeg，默认会把取样画面发送给你配置的视觉模型服务商，也可以改用本地模型，见 [本机视频分析](docs/local-video.md)。
 
-`search` 在只搜索大众点评且给了城市时优先用 OpenCLI。其他搜索由宿主接手，退出码 20 表示尚未联网搜索。可以显式指定 `--provider native`，也可以指定 `--provider opencli` 禁用降级。
+需要指定解释器时设置 `CHINA_SEARCH_PYTHON`。完整参数、字段和退出码见 [命令契约](docs/cli-contract.md)，地图参数见 [高德搜索](docs/amap.md)。
 
-OpenCLI 路径实测版本为 `2.0.2`。需要安装时运行 `npm install -g @jackwener/opencli@2.0.2`，在授权的 Edge 或 Chrome profile 安装并启用 Browser Bridge，再用 `opencli doctor` 检查连接。项目的 `doctor` 报告是否找到了 OpenCLI 入口。[OpenCLI 安装文档](https://opencli.info/docs/guide/installation.html) · [Browser Bridge](https://opencli.info/docs/guide/browser-bridge.html)
+## 在 Codex 和 ChatGPT 中使用
 
-使用高德时，将项目根目录的 `.env.example` 复制为 `.env`，填入 Web 服务类型的 `AMAP_API_KEY`。配置按当前目录、Skill 目录和系统环境变量的顺序读取。`doctor` 会显示配置状态和来源。路线示例中的坐标仅用于演示格式。 [高德搜索与路线](docs/amap.md)
+- **Codex。** 把发布包解压到项目的 `.agents\skills\`，然后用 `$china-search` 提问。场景策略见 [SKILL.md](SKILL.md)。
+- **ChatGPT。** 通过 OpenAI 的私有隧道调用本机工具，见 [私有插件](docs/private-plugin.md)。
+- **其他 MCP 客户端。** 用 stdio 启动 `scripts/china_search_mcp.py`。
 
-需要独立的 Python 搜索服务时，可在 `.env` 填写 `TAVILY_API_KEY`，然后显式选择Tavily（可能消耗服务商额度，不自动启用）：
+可以这样提问：
+
+- 「周六 4 个人从科大东区出发，人均 100，找适合聊天的餐馆，对比点评评价和公交时间。」
+- 「下个月从合肥去南京玩两天，比较火车和住宿，再看看知乎和小红书上的建议。」
+- 「入门机械键盘怎么选？对比知乎、贴吧和 B 站的说法。」
+
+## 设置和数据
+
+`.env` 的可用设置都写在 `.env.example` 里。搜索缓存和价格历史保存在 `local-output/`，搜索记录最多保留 30 天，可在页面或用 `clear-cache` 清空。清空不影响价格监控。
+
+## 开发
 
 ```powershell
-.\china-search.ps1 search "黄山 两日游攻略" --platform ctrip --provider tavily
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests
+.\.venv\Scripts\python.exe -X utf8 scripts\build_release.py
 ```
 
-完整命令、字段和退出码见 [docs/cli-contract.md](docs/cli-contract.md)。可选人工登录浏览器见 [docs/browser-search.md](docs/browser-search.md)。
+测试只用合成数据，不访问站点。发布脚本生成带 SHA-256 的 ZIP，不包含 `.env`。
 
-安装为 Python 包后可调用：
-
-```python
-from china_search import search, fetch, route
-
-plan = search("STM 扫描隧道显微镜 原理", platform="bilibili")
-# 这一查询返回 handoff_required，由 Agent 的已有搜索工具执行。
-page = fetch("https://you.ctrip.com/travels/huangshan19/4032520.html")
-# 联网/权限不足时抛出带 code 的 SearchError；CLI 会转为 JSON。
-```
-
-## 当前能力
-
-| 能力 | 状态 |
-| --- | --- |
-| 问题路由、站点搜索计划、来源规范化 | 已实现并有离线测试；原生搜索由 Agent 执行 |
-| OpenCLI 详情和大众点评搜索 | Edge 已登录 profile 实测通过大众点评搜索和商家详情、B 站视频元数据、携程游记正文 |
-| 多平台场景编排 | 0.4.0 Skill按场景选择工具和交叉核实；逐场景全链路在线验收尚未完成 |
-| 小红书站内发现与正文 | 本机OpenCLI内置搜索曾因新版输入框适配失败，浏览器页面回退搜索和6篇正文读取实测成功 |
-| 高德城市和周边地点搜索 | 已实现，支持地标歧义处理、坐标、半径和 POI 类型；本轮使用模拟 API 验证 |
-| 高德步行/公交/驾车路线 | 0.4.0 新增，返回路线距离和预计秒数；模拟API验证，真实Key验收待做 |
-| 携程机票/火车/酒店动态查询 | 由Skill调用本机OpenCLI/浏览器，本轮核查了帮助与参数；不能据此声称实际报价已验收 |
-| 四平台 HTML 元数据/正文/JSON-LD/内嵌状态解析 | 已实现并通过合成样本测试；真实页面适配可能需要更新 |
-| 携程/点评可见评论样本，小红书已加载评论 | 保守解析；只标 partial，不自动翻页 |
-| 本机公开页 HTTP | 代码实现；携程样本直连因域名解析到私网或保留地址被拒，宿主网页工具成功读取同一页 |
-| Tavily Basic Search | 显式 opt-in；模拟响应测试通过，未使用实际 Key 验证 |
-| 四平台专用浏览器搜索/读取 | experimental；当前未安装浏览器依赖，未在线验收 |
-| 用户提供字幕的 SRT/VTT/B站 JSON 导入 | 已实现；不下载视频，不声称独立核对 BV |
-| 在线字幕抓取、弹幕、全量评价 | 未实现 |
-
-不同平台不共享账号，未知值保留 null；B站简介与字幕分开。此版本不实现隐藏接口签名、验证码绕过、Cookie 导出或平台写操作。
-
-## 验证
-
-```powershell
-python -m unittest discover -s tests -v
-```
-
-测试使用明确标记的合成 HTML 与模拟 HTTP，不把它们算成平台在线成功。当前的真实宿主搜索演示和脚本网络限制见 [docs/implementation-status.md](docs/implementation-status.md)。已有可行性研究仍保留在 [docs/china-search-feasibility.md](docs/china-search-feasibility.md)。
+其他说明：[商品与监控](docs/marketplaces.md)、[本机视频分析](docs/local-video.md)、[专用浏览器](docs/browser-search.md)、[早期可行性研究](docs/china-search-feasibility.md)。

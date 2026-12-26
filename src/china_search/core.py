@@ -6,7 +6,7 @@ import re
 import socket
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 
-PLATFORMS = ("xiaohongshu", "dianping", "ctrip", "bilibili", "xianyu", "taobao")
+PLATFORMS = ("xiaohongshu", "zhihu", "douban", "tieba", "dianping", "ctrip", "bilibili", "xianyu", "taobao")
 DOMAINS = {
     "xiaohongshu": ("xiaohongshu.com", "xhslink.com", "xhslink.cn"),
     "dianping": ("dianping.com",),
@@ -14,6 +14,9 @@ DOMAINS = {
     "bilibili": ("bilibili.com", "b23.tv"),
     "xianyu": ("goofish.com",),
     "taobao": ("taobao.com", "tmall.com"),
+    "zhihu": ("zhihu.com",),
+    "douban": ("douban.com",),
+    "tieba": ("tieba.baidu.com",),
 }
 SECRET_QUERY = {"access_token", "refresh_token", "api_key", "apikey", "password", "cookie", "authorization"}
 
@@ -109,6 +112,9 @@ def identity(url: str, platform: str) -> tuple[str | None, str]:
         "ctrip": r"/(?:travels/[^/]+/|sight/[^/]+/|hotels/)(\d+)\.html",
         "bilibili": r"/video/(BV[A-Za-z0-9]{10})(?:/|$)",
         "amap": r"/place/([A-Za-z0-9]+)(?:/|$)",
+        "zhihu": r"^/(?:p|answer|question/\d+/answer|question)/(\d+)(?:/|$)",
+        "douban": r"^/subject/(\d+)(?:/|$)",
+        "tieba": r"^/p/(\d+)(?:/|$)",
     }
     match = re.search(patterns[platform], part.path)
     resource = match.group(1) if match else None

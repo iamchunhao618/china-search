@@ -28,6 +28,9 @@ class ReleaseTests(unittest.TestCase):
             with zipfile.ZipFile(release) as archive:
                 self.assertIn("china-search/.env.example", archive.namelist())
                 self.assertNotIn("china-search/.env", archive.namelist())
+                for needed in ("src/china_search/webui/index.html", "src/china_search/webui/app.js", "src/china_search/webui/app.css",
+                               "src/china_search/webui/icon.svg", "start-china-search.cmd", "pyproject.toml"):
+                    self.assertIn("china-search/" + needed, archive.namelist())
                 for entry in archive.namelist():
                     self.assertTrue(entry.startswith("china-search/"))
                     self.assertNotIn("..", Path(entry).parts)

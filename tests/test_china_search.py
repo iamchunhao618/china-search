@@ -6,7 +6,6 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -186,9 +185,12 @@ class ExtractionTests(unittest.TestCase):
 
 class WorkflowTests(unittest.TestCase):
     def setUp(self):
-        files = patch("china_search.config.configuration_paths", return_value=[])
-        files.start()
-        self.addCleanup(files.stop)
+        # Without this, a computer that has OpenCLI would run the search for real.
+        for started in (patch("china_search.config.configuration_paths", return_value=[]),
+                        patch("china_search.opencli.command_prefix", return_value=None),
+                        patch("china_search.store.load", return_value=None)):
+            started.start()
+            self.addCleanup(started.stop)
 
     def test_programmatic_api_handoff_and_argument_validation(self):
         from china_search import search
@@ -211,9 +213,11 @@ class WorkflowTests(unittest.TestCase):
             ingest({"query": float("nan"), "results": []})
 
     def test_query_routes_to_relevant_platforms(self):
-        self.assertEqual(plan("STM 教程")["platforms"], ["bilibili"])
+        self.assertEqual(plan("STM 教程")["platforms"], ["bilibili", "zhihu"])
+        self.assertEqual(plan("高分科幻小说")["platforms"], ["douban", "zhihu"])
+        self.assertEqual(plan("知乎 机械键盘")["platforms"], ["zhihu"])
         self.assertEqual(plan("合肥餐厅差评")["platforms"], ["dianping", "xiaohongshu"])
-        self.assertEqual(len(plan("黄山", "all")["platforms"]), 6)
+        self.assertEqual(len(plan("黄山", "all")["platforms"]), 9)
 
     def test_no_silent_shanghai_default(self):
         with self.assertRaises(SearchError):
@@ -299,19 +303,18 @@ class OpenCLITests(unittest.TestCase):
         return subprocess.CompletedProcess([], exit_code, json.dumps(payload).encode())
 
     def test_default_fetch_preserves_video_part_and_provenance(self):
-        fields = {"bvid": "BV14k4y1r76V", "title": "合成分集", "author": "作者 (mid: 123)",
-                  "description": "简介，非字幕"}
+        video = {"bvid": "BV14k4y1r76V", "title": "合成分集", "author": "作者", "description": "简介，非字幕",
+                 "parts": [{"page": 1, "title": "一", "duration": 60}, {"page": 2, "title": "二", "duration": 61}]}
         url = "https://www.bilibili.com/video/BV14k4y1r76V/?p=2"
-        proc = self.process([{"field": key, "value": value} for key, value in fields.items()])
         with patch("china_search.opencli.command_prefix", return_value=["opencli"]), \
-             patch("china_search.opencli.subprocess.run", return_value=proc) as invoke:
+             patch("china_search.pages.read_page", return_value={"ready": True, "video": video}) as page:
             result = fetch(url)
-        self.assertEqual(invoke.call_args.args[0][-4:], ["--page", "2", "--", fields["bvid"]])
+        self.assertEqual(page.call_args.args[0], url)
         self.assertEqual(result["request"]["backend"], "opencli")
         item = result["items"][0]
         self.assertEqual(item["canonical_url"], url)
         self.assertEqual(item["author"], "作者")
-        self.assertEqual(item["description"], fields["description"])
+        self.assertEqual(item["description"], video["description"])
         self.assertEqual(item["field_provenance"]["description"]["method"], "opencli")
         self.assertIsNone(item["body_text"])
         self.assertIsNone(item["transcript"])
@@ -329,7 +332,7 @@ class OpenCLITests(unittest.TestCase):
         proc = self.process(error={"code": "BROWSER_CONNECT", "message": "extension disconnected"},
                             exit_code=69)
         with patch("china_search.opencli.command_prefix", return_value=["opencli"]), \
-             patch("china_search.opencli.subprocess.run", return_value=proc):
+             patch("china_search.opencli.diagnostic_process", return_value=proc):
             result = search("粤菜", "dianping", city="合肥")
         self.assertEqual(result["status"], "handoff_required")
         self.assertEqual(result["fallback_reason"], "opencli_unavailable")
@@ -339,7 +342,7 @@ class OpenCLITests(unittest.TestCase):
         proc = self.process(error={"code": "AUTH_REQUIRED", "message": "blocked by captcha TOKEN"},
                             exit_code=77)
         with patch("china_search.opencli.command_prefix", return_value=["opencli"]), \
-             patch("china_search.opencli.subprocess.run", return_value=proc), \
+             patch("china_search.opencli.diagnostic_process", return_value=proc), \
              patch("china_search.transport.PublicReader.get") as http:
             for operation in (lambda: fetch(DP), lambda: search("餐厅", "dianping", city="合肥")):
                 with self.assertRaises(SearchError) as ctx:
@@ -349,10 +352,10 @@ class OpenCLITests(unittest.TestCase):
         http.assert_not_called()
 
     def test_ctrip_rejects_redirect_and_closes_owned_session(self):
-        page = {"url": CTRIP.replace("4032520", "9999999"), "title": "其他游记", "body": "不应混入结果"}
-        replies = [self.process({}), self.process(page), self.process({})]
+        page = {"ready": True, "url": CTRIP.replace("4032520", "9999999"), "title": "其他游记", "body": "不应混入结果"}
+        replies = [self.process("navigating"), self.process(page), self.process("Browser session tab lease released")]
         with patch("china_search.opencli.command_prefix", return_value=["opencli"]), \
-             patch("china_search.opencli.subprocess.run", side_effect=replies) as invoke:
+             patch("china_search.opencli.diagnostic_process", side_effect=replies) as invoke:
             with self.assertRaises(SearchError) as ctx:
                 fetch(CTRIP, backend="opencli")
         self.assertEqual(ctx.exception.code, "permission_denied")
@@ -364,7 +367,7 @@ class OpenCLITests(unittest.TestCase):
         proc = self.process([{"shop_id": "abc123", "name": "测试分店", "rating": 4.2,
                               "reviews": 44, "price": 48}])
         with patch("china_search.opencli.command_prefix", return_value=["opencli"]), \
-             patch("china_search.opencli.subprocess.run", return_value=proc) as invoke:
+             patch("china_search.opencli.diagnostic_process", return_value=proc) as invoke:
             self.assertEqual(search("餐厅", "dianping")["status"], "handoff_required")
             result = search("--help", "dianping", city_id=110)
         invoke.assert_called_once()

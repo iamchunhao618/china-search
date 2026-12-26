@@ -2,19 +2,21 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
-from time import monotonic
-from urllib.parse import parse_qs, urlsplit
+from time import monotonic, sleep
+from urllib.parse import urlsplit
 from uuid import uuid4
 
-from .core import SearchError, batch, clean, count, identity, new_item, now, put, reject_constant, timestamp, validate_url
+from .core import SearchError, batch, clean, count, identity, new_item, now, put, reject_constant, validate_url
 
 FALLBACK_CODES = {"dependency_missing", "opencli_unavailable"}
+logger = logging.getLogger(__name__)
 
 
 def command_prefix() -> list[str] | None:
@@ -34,7 +36,23 @@ def command_prefix() -> list[str] | None:
     return None
 
 
+# The page moved on or the tab was briefly unavailable. Looking again is safe for reads.
+TRANSIENT_CODES = {"attach_failed", "tab_gone", "target_navigated", "extension_disconnected", "extension_reconnecting",
+                   "daemon_shutting_down", "command_lost", "detached_mid_command"}
+
+
 def command_error(code, message, exit_code):
+    error = classify_error(code, message, exit_code)
+    if isinstance(code, str) and re.fullmatch(r"[A-Za-z_]{2,40}", code):
+        error.details.setdefault("upstream_code", code)
+    return error
+
+
+def classify_error(code, message, exit_code):
+    if code in TRANSIENT_CODES or re.search(r"target navigated|context was destroyed|cannot find context|detached while", message, re.I):
+        return SearchError("opencli_transient", "页面正在跳转或标签页短暂不可用。", failure_stage="browser_tab")
+    if code == "evaluation_failed":
+        return SearchError("parser_changed", "页面读取脚本执行失败，站点结构可能已变化。", failure_stage="parsing")
     # OpenCLI also uses AUTH_REQUIRED for CAPTCHA, and some adapters use COMMAND_EXEC for HTTP failures.
     if code == "SECURITY_BLOCK" or re.search(r"captcha|验证码|安全验证|身份核实|\b412\b|verification page|blocked by verification|risk control|RGV587", message, re.I):
         return SearchError("verification_required", "OpenCLI 遇到平台验证或安全限制，已停止。", failure_stage="platform")
@@ -53,9 +71,9 @@ def command_error(code, message, exit_code):
     if code == "BROWSER_CONNECT" or exit_code == 69:
         return SearchError("opencli_unavailable", "OpenCLI 未连通浏览器，请检查 Browser Bridge 和选定的 profile。",
                            failure_stage="browser_bridge")
-    if code == "EMPTY_RESULT" or exit_code == 66:
+    if code in ("EMPTY_RESULT", "NOT_FOUND") or exit_code == 66:
         return SearchError("no_match", "OpenCLI 未返回可用数据。")
-    if code == "TIMEOUT" or exit_code == 75:
+    if code in ("TIMEOUT", "cdp_timeout", "command_result_unknown") or exit_code == 75:
         return SearchError("opencli_timeout", "OpenCLI 读取超时，已停止。", failure_stage="adapter")
     if code == "COMMAND_EXEC" and "search_input_not_available" in message:
         return SearchError("search_input_unavailable", "OpenCLI 未找到站内搜索框。")
@@ -71,44 +89,64 @@ def command_error(code, message, exit_code):
     return SearchError("opencli_error", "OpenCLI 命令失败，未提供可识别的原因。", failure_stage="adapter")
 
 
+CONNECT_TIMEOUT_S = 6
+browser_profile = None  # Set by bridge.ensure_ready. None lets OpenCLI decide.
+
+
+def child_environment(timeout):
+    """Let OpenCLI give up on its own first, so a closed browser is named and not just timed out."""
+    environment = dict(os.environ)
+    environment["OPENCLI_BROWSER_CONNECT_TIMEOUT"] = str(max(1, min(CONNECT_TIMEOUT_S, int(timeout) - 1)))
+    if browser_profile:
+        environment["OPENCLI_PROFILE"] = browser_profile
+    return environment
+
+
+def stop_and_reap(process):
+    """Kill one child. A grandchild holding the pipe must not block this forever."""
+    if process.poll() is None:
+        process.kill()
+    try:
+        process.communicate(timeout=3)
+    except (subprocess.TimeoutExpired, ValueError, OSError):
+        pass
+    return process.poll() is not None
+
+
 def diagnostic_process(command, timeout, diagnostic):
     """Capture one direct CLI process and reap it before returning or retrying."""
     process = None
     started = monotonic()
     try:
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   env=child_environment(timeout), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         diagnostic["pid"] = process.pid
-        diagnostic["spawn_elapsed_ms"] = round((monotonic() - started) * 1000)
         try:
             output, _ = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            if process.poll() is None:
-                process.kill()
-            process.communicate()
-            raise SearchError("opencli_timeout", "OpenCLI 读取超时，已停止。",
-                              failure_stage="subprocess", process_reaped=process.returncode is not None) from None
+            raise SearchError("opencli_timeout", "OpenCLI 读取超时，已停止。", failure_stage="subprocess",
+                              process_reaped=stop_and_reap(process)) from None
         return subprocess.CompletedProcess(command, process.returncode, stdout=output)
     finally:
         if process and process.poll() is None:
-            process.kill()
-            process.communicate()
-        diagnostic.update(elapsed_ms=round((monotonic() - started) * 1000), timeout_s=timeout,
+            stop_and_reap(process)
+        diagnostic.update(elapsed_ms=round((monotonic() - started) * 1000), timeout_s=round(timeout, 1),
                           exit_code=process.returncode if process else None,
-                          process_started=process is not None,
                           process_reaped=process is not None and process.returncode is not None)
-        if process and process.stdout:
-            process.stdout.close()
+
+
+def spawn_quietly(command, timeout):
+    """Run a maintenance command whose output does not matter. Return whether it succeeded."""
+    try:
+        return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def run_command(prefix, args, *, timeout=35, diagnostic=None):
     try:
-        if diagnostic is None:
-            process = subprocess.run([*prefix, *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                     timeout=timeout, check=False)
-        else:
-            process = diagnostic_process([*prefix, *args], timeout, diagnostic)
-    except subprocess.TimeoutExpired:
-        raise SearchError("opencli_timeout", "OpenCLI 读取超时，已停止。", failure_stage="subprocess") from None
+        process = diagnostic_process([*prefix, *args], timeout, diagnostic if diagnostic is not None else {})
     except OSError:
         raise SearchError("opencli_unavailable", "无法启动 OpenCLI。", failure_stage="subprocess") from None
     if len(process.stdout) > 2_000_000:
@@ -129,9 +167,53 @@ def run_command(prefix, args, *, timeout=35, diagnostic=None):
     raise command_error(None, "", process.returncode)
 
 
-def run_adapter(prefix, site, command, argument, *options):
-    return run_command(prefix, [site, command, "--site-session", "ephemeral", "--trace", "off",
-                                "-f", "json", *options, "--", argument])
+def read_adapter(prefix, args, *, timeout=30, retry_timeout=30, budget=45, diagnostic=None):
+    """Run one read-only adapter command. Retry a short connection fault or timeout once."""
+    record = diagnostic if diagnostic is not None else {}
+    record.setdefault("request_id", uuid4().hex[:16])
+    record["stages"] = []
+    started = monotonic()
+    for attempt in (1, 2):
+        record["attempts"] = attempt
+        stage = {"phase": "adapter", "attempt": attempt}
+        record["stages"].append(stage)
+        left = budget - (monotonic() - started)
+        try:
+            data = run_command(prefix, args, timeout=min(timeout if attempt == 1 else retry_timeout, left), diagnostic=stage)
+            stage["status"] = "ok"
+            record["elapsed_ms"] = round((monotonic() - started) * 1000)
+            return data
+        except SearchError as error:
+            stage["status"] = error.code
+            elapsed = monotonic() - started
+            record["elapsed_ms"] = round(elapsed * 1000)
+            logger.warning("%s.%s id=%s attempt=%d code=%s elapsed_ms=%d", args[0], args[1], record["request_id"], attempt,
+                           error.code, record["elapsed_ms"])
+            if attempt == 2 or error.code not in ("opencli_transient", "opencli_timeout") or budget - elapsed < 12:
+                error.details.update(diagnostic_id=record["request_id"], attempts=attempt, elapsed_ms=record["elapsed_ms"])
+                raise
+            record["recovered_from"] = {"code": error.code}
+            sleep(0.5)
+    raise AssertionError("unreachable")
+
+
+def run_adapter(prefix, site, command, argument, *options, diagnostic=None):
+    # These commands normally end within 8 s. A hung one is better started again than waited for.
+    return read_adapter(prefix, [site, command, "--site-session", "ephemeral", "--trace", "off",
+                                 "-f", "json", *options, "--", argument], timeout=16, diagnostic=diagnostic)
+
+
+def adapter_rows(site, command, *arguments, options=(), timeout=30, diagnostic=None):
+    prefix = command_prefix()
+    if not prefix:
+        raise SearchError("dependency_missing", "本机未找到 OpenCLI。请先安装 @jackwener/opencli。")
+    # Ctrip destination suggestions use a public HTTP adapter with no browser flags.
+    session_options = () if (site, command) == ("ctrip", "search") else ("--site-session", "ephemeral")
+    data = read_adapter(prefix, [site, command, *session_options, "--trace", "off", "-f", "json", *options, "--", *arguments],
+                        timeout=timeout, diagnostic=diagnostic)
+    if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):
+        raise SearchError("parser_changed", "OpenCLI 返回了无法识别的结果结构。", failure_stage="parsing")
+    return data
 
 
 def detail_route(url):
@@ -176,32 +258,8 @@ def shop_facts(fields):
     return facts
 
 
-def bilibili_detail(prefix, item, resource, body_limit):
-    parts = parse_qs(urlsplit(item["original_url"]).query, keep_blank_values=True).get("p", [])
-    options = []
-    if parts:
-        if len(parts) != 1 or not re.fullmatch(r"[0-9]{1,6}", parts[0]) or int(parts[0]) < 1:
-            raise SearchError("invalid_input", "B 站分 P 必须是一个正整数。")
-        options = ["--page", str(int(parts[0]))]
-    fields = detail_fields(run_adapter(prefix, "bilibili", "video", resource, *options))
-    if fields.get("bvid") != resource or not clean(fields.get("title")):
-        raise SearchError("parser_changed", "OpenCLI 未返回该 BV 的有效视频详情。")
-    location = "bilibili.video"
-    put(item, "title", clean(fields["title"]), location + ".title")
-    put(item, "author", re.sub(r" \(mid: \d+\)$", "", clean(fields.get("author")) or ""), location + ".author")
-    put(item, "description", (clean(fields.get("description")) or "")[:body_limit], location + ".description")
-    published = clean(fields.get("pubdate_ts"))
-    if published and published.isdecimal() and len(published) <= 13:
-        put(item, "published_at_raw", published, location + ".pubdate_ts")
-        put(item, "published_at", timestamp(int(published)), location + ".pubdate_ts")
-    metrics = {k: v for k in ("view", "like", "favorite", "reply", "danmaku", "coin", "share")
-               if (v := count(fields.get(k))) is not None}
-    put(item, "metrics", metrics, location + ".stats")
-    item["limitations"].append("已读取视频元数据和简介，未读取字幕或视频内容。")
-
-
-def dianping_detail(prefix, item, resource):
-    fields = detail_fields(run_adapter(prefix, "dianping", "shop", resource))
+def dianping_detail(prefix, item, resource, diagnostic=None):
+    fields = detail_fields(run_adapter(prefix, "dianping", "shop", resource, diagnostic=diagnostic))
     record_dianping_detail(item, fields, resource, "dianping.shop")
 
 
@@ -328,47 +386,32 @@ def fetch_open_dianping_tab(url):
     return batch([item], "partial", request={"requested_url": url, "backend": "opencli_open_tab"})
 
 
-CTRIP_ARTICLE = r"""(() => {
+CTRIP_ARTICLE = r"""() => {
   const url = location.origin + location.pathname;
   const visible = (document.body?.innerText || '').trim();
   const title = (document.querySelector('h1')?.innerText || document.title).trim();
   if (/captcha|安全验证|人机验证|身份核实/i.test(title) ||
-      (visible.length < 1800 && /请完成(?:安全|滑块|人机)?验证|访问过于频繁|访问受限/.test(visible)))
+      (visible.length < 1800 && /请完成(?:安全|滑块|人机)?验证/.test(visible)))
     return {gate: 'verification_required'};
+  if (visible.length < 1800 && /访问过于频繁/.test(visible)) return {gate: 'rate_limited'};
   if (/login|passport/.test(location.hostname) ||
       (visible.length < 1800 && /请(?:先)?登录后(?:查看|继续|访问)|扫码登录后继续/.test(visible)))
     return {gate: 'login_required'};
-  if (visible.length < 1800 && /Access Denied|Forbidden|ERR_ACCESS_DENIED/i.test(visible))
+  if (visible.length < 1800 && /访问受限|Access Denied|Forbidden|ERR_ACCESS_DENIED/i.test(visible))
     return {gate: 'permission_denied'};
   if (location.origin !== 'https://you.ctrip.com' ||
       !/^\/travels\/[\w-]+\/\d+\.html$/.test(location.pathname))
     return {gate: 'permission_denied'};
   const article = document.querySelector('.travel-content-wrapper, #ctd_content, .ctd_content, .gs-detail-content');
-  return {url, title, body: (article?.innerText || '').trim().slice(0, 50001)};
-})()"""
+  const body = (article?.innerText || '').trim();
+  return {ready: !!title && body.length > 0 && document.readyState !== 'loading', url, title, body: body.slice(0, 50001)};
+}"""
 
 
-def ctrip_detail(prefix, item, body_limit):
+def ctrip_detail(item, body_limit, diagnostic=None):
+    from . import pages
     url = item["canonical_url"]
-    session = ["browser", "--session", "china-search-" + uuid4().hex]
-    try:
-        run_command(prefix, [*session, "--window", "background", "open", url])
-        try:
-            page = run_command(prefix, [*session, "eval", CTRIP_ARTICLE])
-        except SearchError as error:
-            if error.code == "opencli_unavailable":
-                raise SearchError("opencli_error", "携程页面打开后浏览器连接中断，已停止。") from None
-            raise
-    finally:
-        # An open timeout can leave a tab leased even when no success envelope was returned.
-        try:
-            run_command(prefix, [*session, "close"], timeout=5)
-        except SearchError:
-            pass
-    if not isinstance(page, dict):
-        raise SearchError("parser_changed", "OpenCLI 未返回携程游记正文结构。")
-    if page.get("gate") in ("verification_required", "login_required", "permission_denied"):
-        raise SearchError(page["gate"], "携程游记要求登录、验证或拒绝访问，已停止。")
+    page = pages.read_page(url, CTRIP_ARTICLE, operation="ctrip.travel", diagnostic=diagnostic)
     if page.get("url") != url:
         raise SearchError("permission_denied", "携程游记跳转到了其他地址。")
     title, body = clean(page.get("title")), clean(page.get("body"))
@@ -379,29 +422,30 @@ def ctrip_detail(prefix, item, body_limit):
     item["body_scope"] = "article_excerpt" if len(body) > body_limit else "visible_article"
 
 
-def fetch_detail(route, *, body_limit):
+def fetch_detail(route, *, body_limit, diagnostic=None):
     prefix = command_prefix()
     if not prefix:
         raise SearchError("dependency_missing", "找不到 OpenCLI，可安装 @jackwener/opencli 并启用 Browser Bridge。")
     url, platform, resource = route
+    if platform == "bilibili":
+        from . import bilibili
+        return bilibili.fetch(url, body_limit, diagnostic)
     item = new_item(url, "opencli")
     item["origin_observed_at"] = now()
-    if platform == "bilibili":
-        bilibili_detail(prefix, item, resource, body_limit)
-    elif platform == "dianping":
-        dianping_detail(prefix, item, resource)
+    if platform == "dianping":
+        dianping_detail(prefix, item, resource, diagnostic)
     else:
-        ctrip_detail(prefix, item, body_limit)
+        ctrip_detail(item, body_limit, diagnostic)
     return batch([item], "partial", request={"requested_url": url, "backend": "opencli"})
 
 
-def search_dianping(search_plan, city, limit):
+def search_dianping(search_plan, city, limit, diagnostic=None):
     prefix = command_prefix()
     if not prefix:
         raise SearchError("dependency_missing", "找不到 OpenCLI，可安装 @jackwener/opencli 并启用 Browser Bridge。")
     try:
         data = run_adapter(prefix, "dianping", "search", search_plan["query"],
-                           "--city", str(city), "--limit", str(limit))
+                           "--city", str(city), "--limit", str(limit), diagnostic=diagnostic)
     except SearchError as error:
         if error.code != "no_match":
             raise

@@ -76,7 +76,7 @@ def product_item(row, platform, scope, *, requested_url=None):
     return item
 
 
-def search_products(query, platform, *, limit=5, city=None):
+def search_products(query, platform, *, limit=5, city=None, diagnostic=None):
     if platform not in MARKETS or not isinstance(query, str) or not query.strip() or len(query) > 250:
         raise SearchError("invalid_input", "请选择闲鱼或淘宝，并提供 1–250 字的商品搜索词。")
     if type(limit) is not int or not 1 <= limit <= 20:
@@ -90,7 +90,7 @@ def search_products(query, platform, *, limit=5, city=None):
     if city:
         options.extend(("--city", city.strip()))
     try:
-        data = opencli.run_adapter(prefix, platform, "search", query.strip(), *options)
+        data = opencli.run_adapter(prefix, platform, "search", query.strip(), *options, diagnostic=diagnostic)
     except SearchError as error:
         if error.code != "no_match":
             raise
@@ -103,13 +103,13 @@ def search_products(query, platform, *, limit=5, city=None):
                  limitations=["只覆盖本次返回的候选，规格与成色需要核实。空样本不能证明没有商品。"])
 
 
-def fetch_product(url):
+def fetch_product(url, diagnostic=None):
     url, platform, resource = product_route(url)
     prefix = opencli.command_prefix()
     if not prefix:
         raise SearchError("dependency_missing", "本机未找到 OpenCLI。")
     command = "item" if platform == "xianyu" else "detail"
-    data = opencli.run_adapter(prefix, platform, command, resource)
+    data = opencli.run_adapter(prefix, platform, command, resource, diagnostic=diagnostic)
     if platform == "taobao":
         fields = opencli.detail_fields(data)
         row = {"item_id": clean(fields.get("ID")), "title": fields.get("商品名称"), "price": fields.get("价格"),

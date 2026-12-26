@@ -34,7 +34,7 @@ class ProductTests(unittest.TestCase):
              patch.object(opencli, "run_adapter", return_value=[ROW]) as run:
             result = api.search("PS5 艾尔登法环", "xianyu")
             self.assertEqual(result["items"][0]["facts"]["display_price"]["amount"], 180)
-            run.assert_called_once_with(["opencli"], "xianyu", "search", "PS5 艾尔登法环", "--limit", "3")
+            run.assert_called_once_with(["opencli"], "xianyu", "search", "PS5 艾尔登法环", "--limit", "3", diagnostic=None)
         detail = {**ROW, "description": "光盘正常", "seller_id": "private-test-user", "status": "已售出"}
         with patch.object(opencli, "command_prefix", return_value=["opencli"]), \
              patch.object(opencli, "run_adapter", return_value=[detail]):
@@ -73,6 +73,19 @@ class PriceHistoryTests(unittest.TestCase):
         if extra:
             items.append(marketplace.product_item(extra, "xianyu", "search_card"))
         return {"status": "partial", "items": items}
+
+    def test_failed_run_can_be_repeated_before_the_next_interval(self):
+        start = 1800000000
+        failing = patch.object(marketplace, "search_products", side_effect=SearchError("login_required", "需要登录"))
+        with patch.object(prices.time, "time", return_value=start), failing:
+            prices.sample(self.watch_id, path=self.path)
+        with patch.object(prices.time, "time", return_value=start + 30), failing as upstream:
+            self.assertTrue(prices.sample(self.watch_id, path=self.path)["cached"])
+        upstream.assert_not_called()
+        with patch.object(prices.time, "time", return_value=start + 180), \
+             patch.object(marketplace, "search_products", return_value=self.response()):
+            self.assertEqual(prices.sample(self.watch_id, path=self.path)["status"], "partial")
+        self.assertEqual(len(prices.history(self.watch_id, path=self.path)["runs"]), 1)
 
     def test_retry_is_idempotent_and_failures_remain_gaps(self):
         start = 1800000000

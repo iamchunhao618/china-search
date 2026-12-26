@@ -1,122 +1,126 @@
-"""Bounded search-stage and process-cleanup regressions."""
+"""Xiaohongshu search, note links and process-cleanup regressions."""
+import asyncio
 import importlib.util
 import json
-from pathlib import Path
-import subprocess
 import sys
+import threading
+from time import monotonic
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from china_search import opencli, xiaohongshu as xhs
+from support import OfflineRuntime, RELEASED
+from china_search import opencli, service, xiaohongshu as xhs
 from china_search.core import SearchError
 
-URL = "https://www.xiaohongshu.com/search_result/123456789012345678901234?xsec_token=synthetic-private"
-PAGE = {"rows": [{"url": URL, "title": "书店", "published_at": "10-30"}],
-        "noMatch": False, "page_kind": "search_result_ai", "ready_state": "complete"}
-RELEASED = "Browser session tab lease released"
+NOTE_ID = "123456789012345678901234"
+URL = f"https://www.xiaohongshu.com/search_result/{NOTE_ID}?xsec_token=synthetic-private"
+CANONICAL = "https://www.xiaohongshu.com/explore/" + NOTE_ID
+PAGE = {"ready": True, "rows": [{"url": URL, "title": "书店", "published_at": "10-30", "likes": "1.2万"}], "page_kind": "search_result"}
+NOTE = {"ready": True, "title": "书店", "content": "正文", "rows": [], "likes": "91"}
 
 
-class SearchStageTests(unittest.TestCase):
+class SearchTests(OfflineRuntime, unittest.TestCase):
     def setUp(self):
-        prefix = patch.object(opencli, "command_prefix", return_value=["opencli"])
-        prefix.start()
-        self.addCleanup(prefix.stop)
+        super().setUp()
+        links = patch.object(xhs, "note_links", xhs.OrderedDict())
+        links.start()
+        self.addCleanup(links.stop)
 
-    def test_direct_route_preserves_query_and_has_no_adapter_or_input_wait(self):
-        query = "合肥 书店"
-        diagnostic = {}
-        with patch.object(opencli, "run_command", side_effect=[{}, PAGE, RELEASED]) as command:
+    def test_query_is_preserved_and_diagnostics_hold_no_private_values(self):
+        query, diagnostic = "合肥 书店", {}
+        with patch.object(opencli, "run_command", side_effect=["navigating", PAGE, RELEASED]) as command:
             rows = xhs.search_page(query, 1, diagnostic=diagnostic)
         self.assertEqual(rows[0]["title"], "书店")
-        self.assertIn("keyword=%25E5%2590%2588%25E8%2582%25A5%2520", command.call_args_list[0].args[1][-1])
-        self.assertEqual([step["phase"] for step in diagnostic["stages"]], ["navigation", "extract", "cleanup"])
+        self.assertIn("keyword=%E5%90%88%E8%82%A5%20%E4%B9%A6%E5%BA%97", command.call_args_list[0].args[1][-1])
+        self.assertEqual([step["phase"] for step in diagnostic["stages"]], ["navigation", "read", "cleanup"])
         self.assertNotIn(query, json.dumps(diagnostic, ensure_ascii=False))
         self.assertNotIn("synthetic-private", json.dumps(diagnostic))
-        self.assertEqual(diagnostic["page_state"]["row_count"], 1)
-        self.assertTrue(diagnostic["cleanup_succeeded"])
 
-    def test_timeout_is_retried_once_after_confirmed_cleanup(self):
-        timeout = SearchError("opencli_timeout", "deadline", process_reaped=True)
+    def test_retry_uses_the_other_search_route_in_a_new_tab(self):
+        timeout = SearchError("opencli_timeout", "deadline")
         diagnostic = {}
-        with patch.object(opencli, "run_command", side_effect=[timeout, RELEASED, {}, PAGE, RELEASED]) as command, \
-             self.assertLogs(xhs.logger, "WARNING") as logs:
+        with patch.object(opencli, "run_command", side_effect=[timeout, RELEASED, "navigating", PAGE, RELEASED]) as command, \
+             self.assertLogs("china_search.pages", "WARNING") as logs:
             rows = xhs.search_page("私有关键词", 1, diagnostic=diagnostic)
         self.assertEqual(len(rows), 1)
-        self.assertEqual(diagnostic["attempts"], 2)
+        first, second = command.call_args_list[0].args[1], command.call_args_list[2].args[1]
+        self.assertIn("/search_result?", first[-1])
+        self.assertIn("/search_result_ai?", second[-1])
+        self.assertNotEqual(first[2], second[2])
         self.assertEqual(diagnostic["recovered_from"]["timeout_stage"], "navigation")
-        first = command.call_args_list[0].args[1][2]
-        second = command.call_args_list[2].args[1][2]
-        self.assertNotEqual(first, second)
         self.assertNotIn("私有关键词", "\n".join(logs.output))
 
-    def test_two_timeouts_stop_and_expose_original_stages(self):
-        timeout = lambda: SearchError("opencli_timeout", "deadline", process_reaped=True)
-        with patch.object(opencli, "run_command", side_effect=[timeout(), RELEASED, timeout(), RELEASED]) as command, \
-             self.assertLogs(xhs.logger, "WARNING"):
-            with self.assertRaises(SearchError) as caught:
-                xhs.search_page("合肥 书店")
-        self.assertEqual(command.call_count, 4)
-        self.assertEqual(caught.exception.details["timeout_stage"], "navigation")
-        self.assertEqual(caught.exception.details["diagnostics"]["attempts"], 2)
-        self.assertTrue(caught.exception.details["diagnostics"]["cleanup_succeeded"])
+    def test_results_carry_likes_and_only_canonical_links(self):
+        with patch.object(xhs, "search_page", return_value=PAGE["rows"]):
+            result = service.search("xiaohongshu", "合肥 书店", latest=True)
+        self.assertEqual(result["status"], "partial")
+        self.assertIn("sort_unverified", result["reason_codes"])
+        self.assertEqual(result["original_query"], result["effective_query"])
+        self.assertEqual(result["items"][0]["canonical_url"], CANONICAL)
+        self.assertEqual(result["items"][0]["metrics"]["like"]["value"], 12000)
+        self.assertNotIn("synthetic-private", json.dumps(result))
 
-    def test_failed_cleanup_prevents_retry(self):
-        timeout = SearchError("opencli_timeout", "deadline")
-        cleanup = SearchError("opencli_timeout", "cleanup deadline")
-        with patch.object(opencli, "run_command", side_effect=[timeout, cleanup]) as command, \
-             self.assertLogs(xhs.logger, "WARNING"):
-            with self.assertRaises(SearchError) as caught:
-                xhs.search_page("合肥 书店")
-        self.assertEqual(command.call_count, 2)
-        self.assertFalse(caught.exception.details["diagnostics"]["cleanup_succeeded"])
+    def test_note_link_is_found_again_after_a_restart(self):
+        with patch.object(xhs, "search_page", return_value=PAGE["rows"]) as search, \
+             patch.object(xhs, "read_note_page", return_value=dict(NOTE)) as read:
+            service.search("xiaohongshu", "合肥 书店")
+            xhs.note_links.clear()  # What a new process starts with.
+            result = service.fetch(CANONICAL)
+        self.assertEqual(search.call_count, 2)
+        self.assertEqual(search.call_args.args[0], "合肥 书店")
+        self.assertEqual(read.call_args.args[0], URL)
+        self.assertEqual(result["items"][0]["body_text"], "正文")
 
-    def test_gate_during_result_wait_stops_without_retry(self):
-        empty = {"rows": [], "noMatch": False}
-        with patch.object(opencli, "run_command", side_effect=[{}, empty, {"gate": "verification_required"}, RELEASED]) as command:
-            with self.assertRaises(SearchError) as caught:
-                xhs.search_page("合肥 书店")
-        self.assertEqual(caught.exception.code, "verification_required")
-        self.assertEqual(caught.exception.details["diagnostics"]["attempts"], 1)
-        self.assertEqual(command.call_count, 4)
+    def test_comment_disabled_fetch_does_not_reuse_cache_with_comments(self):
+        note = {**NOTE, "rows": [{"text": "一条评论"}]}
+        with patch.object(xhs, "read_note_page", return_value=note) as read:
+            with_comments = service.fetch(URL)
+            without_comments = service.fetch(URL, comment_limit=0)
+            repeated = service.fetch(CANONICAL, comment_limit=0)
+        self.assertEqual(len(with_comments["items"][0]["reviews"]), 1)
+        self.assertIsNone(without_comments["items"][0]["reviews"])
+        self.assertEqual(without_comments["items"][0]["reviews_status"], "not_requested")
+        self.assertTrue(repeated["cache"]["hit"])
+        self.assertEqual([call.kwargs["comment_limit"] for call in read.call_args_list], [5, 0])
 
-    def test_empty_unready_and_explicit_no_match_are_distinct(self):
-        empty = {"rows": [], "noMatch": False}
-        with patch.object(opencli, "run_command", side_effect=[{}, empty, {"rows": [], "noMatch": True}, RELEASED]):
-            self.assertEqual(xhs.search_page("不存在的笔记"), [])
-        with patch.object(opencli, "run_command", side_effect=[{}, empty, empty, RELEASED] * 2):
-            with self.assertRaises(SearchError) as caught:
-                xhs.search_page("合肥 书店")
-        self.assertEqual(caught.exception.code, "opencli_timeout")
-        self.assertEqual(caught.exception.details["timeout_stage"], "results_wait")
-
-    def test_request_budget_includes_retry_and_cleanup(self):
-        elapsed = [0]
-        empty = {"rows": [], "noMatch": False}
-        def bounded(prefix, args, *, timeout, diagnostic):
-            elapsed[0] += timeout
-            if args[5] == "close":
-                return RELEASED
-            if elapsed[0] > 29:
-                raise SearchError("opencli_timeout", "deadline")
-            return {} if args[5] == "open" else empty
-        with patch.object(xhs, "monotonic", side_effect=lambda: elapsed[0]), \
-             patch.object(opencli, "run_command", side_effect=bounded), self.assertLogs(xhs.logger):
-            with self.assertRaises(SearchError) as caught:
-                xhs.search_page("合肥 书店")
-        self.assertLessEqual(elapsed[0], 40)
-        self.assertEqual(caught.exception.details["diagnostics"]["attempts"], 2)
+    def test_unknown_note_link_names_the_next_step_without_a_page_visit(self):
+        with patch.object(opencli, "run_command") as command:
+            result = service.fetch(CANONICAL)
+        command.assert_not_called()
+        self.assertEqual(result["status"], "access_link_expired")
+        self.assertEqual(result["errors"][0]["next_action"], "search_again")
 
     @unittest.skipUnless(importlib.util.find_spec("mcp"), "optional MCP runtime")
-    def test_failed_search_releases_browser_lock_for_the_next_request(self):
+    def test_running_search_leaves_server_loop_free(self):
+        # Sync tools once ran inline on FastMCP's loop, so every other request waited for the browser.
         from china_search import mcp_server as m
-        failure = SearchError("opencli_timeout", "deadline", timeout_stage="navigation")
-        with patch.object(m, "xhs_page_rows", side_effect=[failure, PAGE["rows"]]):
-            self.assertEqual(m.search("xiaohongshu", "合肥 书店")["status"], "opencli_timeout")
-            success = m.search("xiaohongshu", "合肥 书店", latest=True)
-        self.assertEqual(success["status"], "partial")
-        self.assertEqual(success["original_query"], success["effective_query"])
-        self.assertIn("sort_unverified", success["reason_codes"])
+        started, release = threading.Event(), threading.Event()
+
+        def browser_search(query, limit, diagnostic=None):
+            started.set()
+            release.wait(3)
+            return PAGE["rows"]
+
+        async def overlap():
+            first = asyncio.create_task(m.server.call_tool("search", {"platform": "xiaohongshu", "query": "合肥 书店"}))
+            while not started.is_set():
+                await asyncio.sleep(0.01)
+            sent = monotonic()
+            state = await m.server.call_tool("status", {})
+            other = await m.server.call_tool("search", {"platform": "xiaohongshu", "query": "合肥 咖啡"})
+            waited = monotonic() - sent
+            release.set()
+            return await first, state, other, waited
+
+        with patch.object(xhs, "search_page", side_effect=browser_search) as rows, patch.object(service, "QUEUE_WAIT_S", 0.2), \
+             patch.object(service.bridge, "daemon_status", return_value={"extensionConnected": True}):
+            first, state, other, waited = asyncio.run(asyncio.wait_for(overlap(), timeout=10))
+        self.assertTrue(state[1]["browser_busy"])
+        self.assertEqual(other[1]["status"], "busy")
+        self.assertLess(waited, 2)
+        self.assertEqual(first[1]["status"], "ok")
+        self.assertEqual(rows.call_count, 1)
+        self.assertFalse(service.BROWSER_LOCK.locked())
 
 
 class ProcessCleanupTests(unittest.TestCase):
@@ -124,7 +128,7 @@ class ProcessCleanupTests(unittest.TestCase):
         diagnostic = {}
         with self.assertRaises(SearchError) as caught:
             opencli.run_command([sys.executable], ["-c", "import time; print('synthetic-private'); time.sleep(10)"],
-                                timeout=0.1, diagnostic=diagnostic)
+                                timeout=0.3, diagnostic=diagnostic)
         self.assertEqual(caught.exception.code, "opencli_timeout")
         self.assertTrue(diagnostic["process_reaped"])
         self.assertIsNotNone(diagnostic["exit_code"])
