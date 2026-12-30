@@ -29,7 +29,7 @@ class SearchTests(OfflineRuntime, unittest.TestCase):
     def test_query_is_preserved_and_diagnostics_hold_no_private_values(self):
         query, diagnostic = "合肥 书店", {}
         with patch.object(opencli, "run_command", side_effect=["navigating", PAGE, RELEASED]) as command:
-            rows = xhs.search_page(query, 1, diagnostic=diagnostic)
+            rows, _ = xhs.search_page(query, diagnostic=diagnostic)
         self.assertEqual(rows[0]["title"], "书店")
         self.assertIn("keyword=%E5%90%88%E8%82%A5%20%E4%B9%A6%E5%BA%97", command.call_args_list[0].args[1][-1])
         self.assertEqual([step["phase"] for step in diagnostic["stages"]], ["navigation", "read", "cleanup"])
@@ -41,7 +41,7 @@ class SearchTests(OfflineRuntime, unittest.TestCase):
         diagnostic = {}
         with patch.object(opencli, "run_command", side_effect=[timeout, RELEASED, "navigating", PAGE, RELEASED]) as command, \
              self.assertLogs("china_search.pages", "WARNING") as logs:
-            rows = xhs.search_page("私有关键词", 1, diagnostic=diagnostic)
+            rows, _ = xhs.search_page("私有关键词", diagnostic=diagnostic)
         self.assertEqual(len(rows), 1)
         first, second = command.call_args_list[0].args[1], command.call_args_list[2].args[1]
         self.assertIn("/search_result?", first[-1])
@@ -51,17 +51,42 @@ class SearchTests(OfflineRuntime, unittest.TestCase):
         self.assertNotIn("私有关键词", "\n".join(logs.output))
 
     def test_results_carry_likes_and_only_canonical_links(self):
-        with patch.object(xhs, "search_page", return_value=PAGE["rows"]):
+        with patch.object(xhs, "search_page", return_value=(PAGE["rows"], PAGE)):
             result = service.search("xiaohongshu", "合肥 书店", latest=True)
-        self.assertEqual(result["status"], "partial")
-        self.assertIn("sort_unverified", result["reason_codes"])
-        self.assertEqual(result["original_query"], result["effective_query"])
+        self.assertEqual((result["ranking"]["sort"], result["ranking"]["scope"]), ("latest", "candidates"))
+        self.assertTrue(any("不是全站排序" in text for text in result["limitations"]))
+        self.assertEqual(result["query"], "合肥 书店")
         self.assertEqual(result["items"][0]["canonical_url"], CANONICAL)
         self.assertEqual(result["items"][0]["metrics"]["like"]["value"], 12000)
         self.assertNotIn("synthetic-private", json.dumps(result))
 
+    def test_notes_are_opened_in_the_same_tab_and_decide_the_order(self):
+        ids = [f"67{index:06x}0000000000000000" for index in range(1, 4)]
+        page = {"ready": True, "rows": [{"url": f"https://www.xiaohongshu.com/search_result/{note}?xsec_token=t", "title": "跑步鞋推荐", "likes": "100", "collects": "50"} for note in ids]}
+        advert = "专利科技，国货之光！高颜值，闭眼入！橱窗下单领券，私信我进群。跑步鞋推荐"
+        lived = "这双跑步鞋我穿了半年，自己买的，跑了 500 公里。鞋底有点硬，下雨天会打滑，不适合体重大的朋友。199 元入手。"
+        notes = {"ready": True, "notes": [{"id": ids[0], "title": "跑步鞋推荐", "content": advert, "time": 1790000000000, "rows": []},
+                                          {"id": ids[2], "title": "跑步鞋推荐", "content": lived, "time": 1790000000000, "rows": []}]}
+        with patch.object(opencli, "run_command", side_effect=["navigating", page, notes, RELEASED]) as command:
+            result = service.search("xiaohongshu", "跑步鞋 推荐", limit=3)
+        opened = command.call_args_list[2].args[1]
+        self.assertEqual(opened[2], command.call_args_list[1].args[1][2])
+        self.assertTrue(all(note in opened[-1] for note in ids))
+        # Read notes come first, the unread card last, and the advertisement says why it is lower.
+        self.assertEqual([item["platform_id"] for item in result["items"]], [ids[2], ids[0], ids[1]])
+        self.assertEqual(result["items"][1]["assessment"]["commercial"], "likely")
+        self.assertIn("商业推广", result["items"][1]["limitations"][0])
+        self.assertEqual(result["ranking"]["read_in_full"], 2)
+        self.assertEqual(result["items"][0]["published_at"][:4], "2026")
+
+    def test_verification_while_opening_notes_keeps_the_cards_and_pauses_the_site(self):
+        with patch.object(opencli, "run_command", side_effect=["navigating", PAGE, {"gate": "verification_required"}, RELEASED]):
+            result = service.search("xiaohongshu", "合肥 书店")
+        self.assertEqual((result["status"], len(result["items"]), result["follow_error"]), ("ok", 1, "verification_required"))
+        self.assertEqual(service.search("xiaohongshu", "合肥 咖啡")["reason_codes"], ["local_cooldown"])
+
     def test_note_link_is_found_again_after_a_restart(self):
-        with patch.object(xhs, "search_page", return_value=PAGE["rows"]) as search, \
+        with patch.object(xhs, "search_page", return_value=(PAGE["rows"], PAGE)) as search, \
              patch.object(xhs, "read_note_page", return_value=dict(NOTE)) as read:
             service.search("xiaohongshu", "合肥 书店")
             xhs.note_links.clear()  # What a new process starts with.
@@ -96,10 +121,10 @@ class SearchTests(OfflineRuntime, unittest.TestCase):
         from china_search import mcp_server as m
         started, release = threading.Event(), threading.Event()
 
-        def browser_search(query, limit, diagnostic=None):
+        def browser_search(query, diagnostic=None, follow=None):
             started.set()
             release.wait(3)
-            return PAGE["rows"]
+            return PAGE["rows"], PAGE
 
         async def overlap():
             first = asyncio.create_task(m.server.call_tool("search", {"platform": "xiaohongshu", "query": "合肥 书店"}))

@@ -7,8 +7,10 @@ import json
 import re
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import opencli, pages
+from . import content_quality, opencli, pages
+from .content_quality import Document
 from .core import SearchError, batch, clean, count, new_item, now, put, timestamp
+from .ranking import Preferences
 
 
 API_JS = r"""
@@ -142,13 +144,17 @@ SEARCH_JS = r"""() => {
   const body = text(document.body);
   if (/安全验证|验证码|captcha|^412\b/i.test(document.title) || /错误号[:：]\s*412|安全风控策略/.test(body.slice(0, 2000))) return {gate: 'verification_required'};
   const rows = [];
+  // The page is delivered with its search data, which has more than the card shows.
+  const known = new Map((window.__pinia?.searchTypeResponse?.searchTypeResponse?.result || []).map(row => [row.bvid, row]));
   for (const card of document.querySelectorAll('.bili-video-card')) {
     // Ads and paid courses use the same card without a video link.
     const id = [...card.querySelectorAll('a[href]')].map(a => /^https:\/\/www\.bilibili\.com\/video\/(BV[A-Za-z0-9]{10})/.exec(a.href)?.[1]).find(Boolean);
     const heading = card.querySelector('h3'), title = heading?.getAttribute('title') || text(heading);
     if (!id || !title || rows.some(row => row.id === id)) continue;
     const [view, danmaku] = [...card.querySelectorAll('.bili-video-card__stats--item')].map(text);
-    rows.push({id, title, view, danmaku, duration: text(card.querySelector('.bili-video-card__stats__duration')),
+    const more = known.get(id) || {};
+    rows.push({id, title, view, danmaku, likes: more.like, favorites: more.favorites, comments: more.review, published: more.pubdate,
+               description: (more.description || '').slice(0, 1500), tags: more.tag, category: more.typename, paid: !!(more.is_pay || more.is_charge_video), duration: text(card.querySelector('.bili-video-card__stats__duration')),
                author: text(card.querySelector('.bili-video-card__info--author')), date: text(card.querySelector('.bili-video-card__info--date')).replace(/^[·\s]+/, '')});
   }
   const noMatch = !rows.length && /没有相关数据|没有找到相关/.test(body);
@@ -207,10 +213,12 @@ def preview_frames(url, seconds, diagnostic=None):
                  limitations=["B 站官方预览帧为分段抽样，按实际帧时间解读。", "本次未读音轨，画面之间的内容未知。"])
 
 
-def search(phrase, limit=8, diagnostic=None):
-    url = "https://search.bilibili.com/video?keyword=" + quote(phrase, safe="")
+def search(phrase, limit=8, diagnostic=None, *, prefs=None):
+    prefs = prefs or Preferences()
+    # The site itself can sort all matching videos by date or views.
+    url = "https://search.bilibili.com/video?keyword=" + quote(phrase, safe="") + {"latest": "&order=pubdate", "popular": "&order=click"}.get(prefs.sort, "")
     page = pages.read_page(url, SEARCH_JS, operation="bilibili.search", diagnostic=diagnostic, subject=phrase)
-    items = []
+    documents = []
     for row in page.get("rows") or []:
         if not re.fullmatch(r"BV[A-Za-z0-9]{10}", str(row.get("id"))):
             continue
@@ -219,13 +227,17 @@ def search(phrase, limit=8, diagnostic=None):
         put(item, "title", clean(row.get("title")), "bilibili.search.title")
         put(item, "author", clean(row.get("author")), "bilibili.search.author")
         put(item, "published_at_raw", clean(row.get("date")), "bilibili.search.date")
-        put(item, "metrics", {name: value for name in ("view", "danmaku") if (value := count(row.get(name))) is not None}, "bilibili.search.stats")
+        put(item, "published_at", timestamp(row.get("published")), "bilibili.search.pubdate")
+        put(item, "snippet", (clean(row.get("description")) or "")[:300], "bilibili.search.description")
+        values = {"view": row.get("view"), "danmaku": row.get("danmaku"), "like": row.get("likes"), "favorite": row.get("favorites"), "reply": row.get("comments")}
+        put(item, "metrics", {name: value for name, raw in values.items() if (value := count(raw)) is not None}, "bilibili.search.stats")
         if duration := clean(row.get("duration")):
-            put(item, "facts", {"duration": duration}, "bilibili.search.duration")
-        items.append(item)
-        if len(items) >= limit:
-            break
-    return batch(items, "ok" if items else "no_match", provider="opencli")
+            put(item, "facts", {"duration": duration, **({"paid": True} if row.get("paid") else {})}, "bilibili.search.duration")
+        documents.append(Document(item, item["title"] or "", row.get("description") or "", tuple(filter(None, str(row.get("tags") or "").split(","))), item["author"] or "", "video", True, None, 0, [],
+                                  row.get("likes"), row.get("favorites"), row.get("comments"), (count(row.get("view")) or {}).get("value"), None, row.get("published"),
+                                  talk=(count(row.get("danmaku")) or {}).get("value", 0) + (row.get("comments") or 0)))
+    items, ranking = content_quality.order(documents, phrase, prefs, limit, scope="site" if prefs.sort in ("latest", "popular") else "candidates")
+    return batch(items, "ok" if items else "no_match", provider="opencli", ranking=ranking)
 
 
 def clock(seconds):

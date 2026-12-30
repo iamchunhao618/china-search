@@ -1,12 +1,15 @@
 """Read visible Baidu Tieba search results and the first floors of a thread."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 import re
 from urllib.parse import quote, urlsplit
 
-from . import pages
+from . import content_quality, pages
+from .content_quality import Document
 from .core import SearchError, batch, clean, count, new_item, now, put, validate_url
+from .ranking import Preferences
 
 GATE_JS = r"""
   const text = (element) => (element?.innerText || '').trim();
@@ -71,11 +74,20 @@ def metrics(**values):
     return {key: value for key, raw in values.items() if (value := count(raw)) is not None}
 
 
-def search(query, limit=5, diagnostic=None):
+def day(raw):
+    """The start of a full date in China, as an epoch. Dates without a year stay unknown."""
+    try:
+        return datetime.strptime(raw or "", "%Y-%m-%d").replace(tzinfo=timezone(timedelta(hours=8))).timestamp()
+    except ValueError:
+        return None
+
+
+def search(query, limit=5, diagnostic=None, *, prefs=None):
+    prefs = prefs or Preferences()
     page = pages.read_page("https://tieba.baidu.com/f/search/res?ie=utf-8&qw=" + quote(query, safe=""), SEARCH_JS,
                            operation="tieba.search", diagnostic=diagnostic, subject=query)
-    items, rows = [], page.get("rows") or []
-    for row in rows[:limit]:
+    documents = []
+    for row in page.get("rows") or []:
         title = clean(row.get("title")) or (clean(row.get("snippet")) or "")[:60]
         item = new_item(f"https://tieba.baidu.com/p/{row['id']}", "opencli_browser_search")
         item.update(kind="thread", origin_observed_at=now(), source_scope="card_only")
@@ -86,8 +98,10 @@ def search(query, limit=5, diagnostic=None):
         put(item, "metrics", metrics(reply=row.get("replies"), like=row.get("likes")), "tieba.search.actions")
         put(item, "facts", {"forum": clean(row.get("forum"))} if clean(row.get("forum")) else {}, "tieba.search.forum")
         item["limitations"].append("仅为搜索卡片摘要，打开原帖核对内容与日期。")
-        items.append(item)
-    return batch(items, "ok" if items else "no_match", provider="opencli")
+        documents.append(Document(item, title, row.get("snippet") or "", (), item["author"] or "", "text", True, None, 0, [], (count(row.get("likes")) or {}).get("value", 0), None,
+                                  (count(row.get("replies")) or {}).get("value", 0), created=day(row.get("date"))))
+    items, ranking = content_quality.order(documents, query, prefs, limit)
+    return batch(items, "ok" if items else "no_match", provider="opencli", ranking=ranking)
 
 
 def fetch(url, body_limit=8000, diagnostic=None):

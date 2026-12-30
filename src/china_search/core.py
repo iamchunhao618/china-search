@@ -6,7 +6,7 @@ import re
 import socket
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 
-PLATFORMS = ("xiaohongshu", "zhihu", "douban", "tieba", "dianping", "ctrip", "bilibili", "xianyu", "taobao")
+PLATFORMS = ("xiaohongshu", "zhihu", "douban", "tieba", "dianping", "ctrip", "bilibili", "xianyu", "taobao", "jd")
 DOMAINS = {
     "xiaohongshu": ("xiaohongshu.com", "xhslink.com", "xhslink.cn"),
     "dianping": ("dianping.com",),
@@ -14,6 +14,7 @@ DOMAINS = {
     "bilibili": ("bilibili.com", "b23.tv"),
     "xianyu": ("goofish.com",),
     "taobao": ("taobao.com", "tmall.com"),
+    "jd": ("jd.com",),
     "zhihu": ("zhihu.com",),
     "douban": ("douban.com",),
     "tieba": ("tieba.baidu.com",),
@@ -115,6 +116,7 @@ def identity(url: str, platform: str) -> tuple[str | None, str]:
         "zhihu": r"^/(?:p|answer|question/\d+/answer|question)/(\d+)(?:/|$)",
         "douban": r"^/subject/(\d+)(?:/|$)",
         "tieba": r"^/p/(\d+)(?:/|$)",
+        "jd": r"^/(?:product/)?(\d{1,24})\.html$",
     }
     match = re.search(patterns[platform], part.path)
     resource = match.group(1) if match else None
@@ -125,6 +127,8 @@ def identity(url: str, platform: str) -> tuple[str | None, str]:
     canonical = urlunsplit((part.scheme, part.netloc, part.path.rstrip("/") or "/", urlencode(keep), ""))
     if platform == "xiaohongshu" and resource:
         canonical = "https://www.xiaohongshu.com/explore/" + resource
+    if platform == "jd" and resource:
+        canonical = "https://item.jd.com/" + resource + ".html"
     if platform == "dianping" and resource:
         canonical = "https://www.dianping.com/shop/" + resource
     if platform == "bilibili" and resource:

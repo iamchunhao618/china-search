@@ -77,7 +77,7 @@ class MCPBoundaryTests(OfflineRuntime, unittest.TestCase):
             {"text": "示例评论", "author": "读者", "time": "11-27", "profileUrl": url, "images": [url]},
         ]}
         with patch.object(xiaohongshu, "note_links", xiaohongshu.OrderedDict()), \
-             patch.object(xiaohongshu, "search_page", return_value=[{"title": "样例", "url": url}]), \
+             patch.object(xiaohongshu, "search_page", return_value=([{"title": "样例", "url": url}], {})), \
              patch.object(opencli, "run_command", side_effect=["navigating", page, RELEASED]) as browser:
             search = mcp_server.search("xiaohongshu", "合肥")
             self.assertEqual(search["items"][0]["canonical_url"], canonical)

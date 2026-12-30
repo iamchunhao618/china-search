@@ -169,13 +169,12 @@ class PrivateMCPAcceptanceTests(OfflineRuntime, unittest.TestCase):
         self.assertEqual(result["status"], "verification_required")
         self.assertEqual(result["errors"][0]["failure_stage"], "platform")
 
-    def test_xiaohongshu_latest_remains_unverified(self):
+    def test_xiaohongshu_latest_states_its_scope_and_invents_no_date(self):
         row = {"title": "样例", "url": "https://www.xiaohongshu.com/explore/123456789012345678901234",
                "published_at": "10-30"}
-        with patch.object(xiaohongshu, "search_page", return_value=[row]):
+        with patch.object(xiaohongshu, "search_page", return_value=([row], {})):
             result = self.mcp.search("xiaohongshu", "南京攻略", latest=True)
-        self.assertEqual(result["requested_sort"], "latest")
-        self.assertIsNone(result["applied_sort"])
+        self.assertEqual((result["ranking"]["sort"], result["ranking"]["scope"]), ("latest", "candidates"))
         self.assertEqual(result["items"][0]["published_at_raw"], "10-30")
         self.assertIsNone(result["items"][0]["published_at"])
 

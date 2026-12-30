@@ -24,7 +24,7 @@ def build_release(output_dir=None):
                                    "references/outings.md", "references/learning.md", "references/evidence.md",
                                    "references/tools.md", "references/shopping.md", "docs/marketplaces.md",
                                    "docs/xiaohongshu-0.2.1.md", "docs/local-video.md", "scripts/setup-local-video.ps1",
-                                   "docs/reliability.md", "pyproject.toml",
+                                   "docs/reliability.md", "docs/ranking.md", "pyproject.toml",
                                    "scripts/china_search_mcp.py", "start-china-search.cmd")]
     files.extend(path.relative_to(ROOT) for path in (ROOT / "src/china_search").glob("*.py"))
     files.extend(path.relative_to(ROOT) for path in (ROOT / "src/china_search/webui").iterdir() if path.is_file())

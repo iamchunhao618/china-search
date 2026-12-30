@@ -17,6 +17,7 @@ import webbrowser
 
 from . import prices, service, store
 from .core import SearchError
+from .ranking import GOODS, SELLER_NAMES, SELLERS, SORT_NAMES, SORTS
 from .workflow import choose_platforms
 
 logger = logging.getLogger(__name__)
@@ -51,17 +52,40 @@ def integer(body, name, default, low, high):
     return value
 
 
+def amount(body, name):
+    value = body.get(name)
+    if value in (None, ""):
+        return None
+    if type(value) not in (int, float) or not 0 <= value <= 1e8:
+        raise SearchError("invalid_input", f"参数 {name} 应为非负金额。")
+    return value
+
+
+def choices(body):
+    """The preferences a search may carry. The service checks them against the site."""
+    return {**{name: text(body, name, required=False, limit=20) for name in ("sort", "seller", "promotions")},
+            "min_price": amount(body, "min_price"), "max_price": amount(body, "max_price")}
+
+
 def handle_status(body):
-    return {**service.status(), "sites": service.SITES}
+    return {**service.status(), "sites": service.SITES, "goods": GOODS, "sorts": SORTS, "sellers": SELLERS, "sort_names": SORT_NAMES, "seller_names": SELLER_NAMES}
 
 
 def handle_suggest(body):
     return {"status": "ok", "platforms": choose_platforms(text(body, "query"), "auto")}
 
 
+def with_market(result, platform):
+    """Add a price summary to a goods search, so the page can set the marketplaces side by side."""
+    if platform in GOODS and result.get("items"):
+        result["market"] = service.market(platform, result)
+    return result
+
+
 def handle_search(body):
-    return service.search(text(body, "platform", limit=20), text(body, "query"), city=text(body, "city", required=False, limit=100),
-                          limit=integer(body, "limit", 8, 1, 10), latest=body.get("latest") is True, refresh=body.get("refresh") is True)
+    platform = text(body, "platform", limit=20)
+    return with_market(service.search(platform, text(body, "query"), city=text(body, "city", required=False, limit=100), limit=integer(body, "limit", 8, 1, 10),
+                                      latest=body.get("latest") is True, refresh=body.get("refresh") is True, **choices(body)), platform)
 
 
 def handle_fetch(body):
@@ -73,11 +97,12 @@ def handle_recall(body):
     found = store.load(text(body, "id", limit=64), store.KEEP_S)
     if found is None:
         raise SearchError("no_match", "这条记录已被清除，请重新搜索。")
-    return service.cached_answer(found)
+    result = service.cached_answer(found)
+    return with_market(result, next((item.get("platform") for item in result.get("items", [])), None))
 
 
 def handle_watch(body):
-    options = {name: body.get(name) for name in ("query", "url", "watch_id", "city", "min_price", "max_price", "target_price")
+    options = {name: body.get(name) for name in ("query", "url", "watch_id", "city", "min_price", "max_price", "target_price", "seller")
                if body.get(name) not in (None, "")}
     options.update({name: body[name] for name in ("required_terms", "excluded_terms") if body.get(name)})
     return service.run(lambda _: prices.safe_store(

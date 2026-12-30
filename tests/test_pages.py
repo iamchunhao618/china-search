@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from support import RELEASED
-from china_search import bilibili, bridge, douban, opencli, pages, tieba, xiaohongshu, zhihu
+from china_search import bilibili, bridge, douban, marketplace, opencli, pages, tieba, xiaohongshu, zhihu
 from china_search.core import SearchError
 
 URLS = ["https://www.zhihu.com/a", "https://www.zhihu.com/b"]
@@ -100,7 +100,9 @@ class PageEngineTests(unittest.TestCase):
             xiaohongshu.CARDS_JS, xiaohongshu.NOTE_JS.replace("NOTE_ID", '"1"'), zhihu.SEARCH_JS, zhihu.ARTICLE_JS,
             zhihu.ANSWERS_JS.replace("ANSWER_ID", "null"), tieba.SEARCH_JS, tieba.THREAD_JS.replace("THREAD_ID", '"1"'),
             douban.SEARCH_JS, douban.SUBJECT_JS.replace("SUBJECT_ID", '"1"'), opencli.CTRIP_ARTICLE,
-            bilibili.SEARCH_JS, bilibili.DETAIL_JS.replace("VIDEO_ID", '"1"')]}
+            bilibili.SEARCH_JS, bilibili.DETAIL_JS.replace("VIDEO_ID", '"1"'), marketplace.TAOBAO_JS, marketplace.TAOBAO_ITEM_JS, marketplace.JD_JS, marketplace.JD_ITEM_JS,
+            marketplace.XIANYU_ITEM_JS.replace("ITEM_ID", '"1"'),
+            marketplace.XIANYU_JS.replace("FILTER_VALUE", '""').replace("REGION_VALUE", '"{}"').replace("KEYWORD_VALUE", '"x"')]}
         fixture = """
             const [scripts, url] = JSON.parse(require('fs').readFileSync(0, 'utf8'));
             global.window = global;

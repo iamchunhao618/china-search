@@ -146,8 +146,23 @@ def new_record(operation, budget, subject=None):
     return record
 
 
-def read_page(urls, reader, *, operation, budget=32, seconds=13, grace=4, diagnostic=None, subject=None):
+def continue_reading(tab, page, follow, record):
+    """Read more in the same tab. What was already read is kept whatever happens here."""
+    if tab.remaining() < 5:
+        record["follow_up"] = "skipped_no_time"
+        return
+    try:
+        page["followed"] = follow(tab, page)
+        record["follow_up"] = "ok"
+    except SearchError as error:
+        page["follow_error"] = record["follow_up"] = error.code
+
+
+def read_page(urls, reader, *, operation, budget=32, seconds=13, grace=4, diagnostic=None, subject=None, follow=None):
     """Read one page. A second URL, when given, is used for the single retry.
+
+    `follow(tab, page)` may read more in the same tab. Its result is stored as `followed`,
+    or its error code as `follow_error`.
 
     Gates stop at once. Only a timeout or a short connection fault is retried, and only
     after the first tab is confirmed closed. `grace` covers readers that also fetch data.
@@ -166,6 +181,8 @@ def read_page(urls, reader, *, operation, budget=32, seconds=13, grace=4, diagno
             try:
                 tab.navigate(urls[min(index, len(urls)) - 1])
                 page = tab.read(reader, seconds, grace=grace)
+                if follow:
+                    continue_reading(tab, page, follow, record)
             except SearchError as error:
                 failure = error
             finally:

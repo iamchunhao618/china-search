@@ -8,8 +8,9 @@
 | `clear-cache` | 清空本机搜索记录和缓存，不影响价格监控 | 不会 |
 | `doctor` | 输出解释器/依赖版本、浏览器连接、Key 是否配置及配置来源 | 不会 |
 | `plan "查询" --platform auto` | 生成站点查询计划，无真实结果 | 不会 |
-| `search "查询" --platform zhihu` | 用本机 Edge 搜索。支持 xiaohongshu、zhihu、douban、tieba、bilibili、ctrip、xianyu、taobao | 会，OpenCLI 不可用时交接 |
+| `search "查询" --platform zhihu` | 用本机 Edge 搜索。支持 xiaohongshu、zhihu、douban、tieba、bilibili、ctrip、xianyu、taobao、jd | 会，OpenCLI 不可用时交接 |
 | `search "查询" --platform dianping --city 合肥` | 同上，大众点评需要城市 | 会，OpenCLI 不可用时交接 |
+| `compare "型号 版本 容量"` | 在京东、淘宝和闲鱼比较同一商品的可信价格，`--platform` 可重复 | 会，每个平台一次搜索 |
 | `search "关键词" --platform amap --city 合肥` | 高德官方 API 的城市地点搜索 | 会，需要 AMAP_API_KEY |
 | `search "江西菜" --platform amap --city 合肥 --near "中国科学技术大学东校区" --types 050000` | 先解析中心地标，再查询半径内地点 | 会，最多两次请求 |
 | `search "江西菜" --platform amap --location "经度,纬度" --radius 3000` | 按指定 GCJ-02 坐标查询周边 | 会，一次请求 |
@@ -31,9 +32,20 @@
 
 0.4.1自动读取本地 `.env`：当前工作目录优先，skill/源码根目录其次，之后兼容系统环境变量；空值回退。每次调用重新读文件，支持 `AMAP_API_KEY` 和 `TAVILY_API_KEY`。`doctor.configuration` 只报告候选文件和实际来源，不报告Key值。release只含空白 `.env.example`，不覆盖用户 `.env`。配置示例见 [地图配置](amap.md)。
 
-平台参数使用 `xiaohongshu`、`zhihu`、`douban`、`tieba`、`bilibili`、`dianping`、`ctrip`、`xianyu`、`taobao`；plan/search 还可用 auto/all，但它们只生成计划，实时搜索需要指定一个平台。
+平台参数使用 `xiaohongshu`、`zhihu`、`douban`、`tieba`、`bilibili`、`dianping`、`ctrip`、`xianyu`、`taobao`、`jd`；plan/search 还可用 auto/all，但它们只生成计划，实时搜索需要指定一个平台。
 
-实时搜索会复用 10 分钟内的相同结果，`cache.age_s` 是读取后经过的秒数，`--refresh` 强制重新读取。读取失败且 24 小时内有旧结果时返回旧结果，标记 `cache.stale=true`，失败原因在 `errors`。`--latest` 只用于小红书，站内实际排序仍标为未确认。详见 [读取稳定性](reliability.md)。
+实时搜索会复用 10 分钟内的相同结果，`cache.age_s` 是读取后经过的秒数，`--refresh` 强制重新读取。读取失败且 24 小时内有旧结果时返回旧结果，标记 `cache.stale=true`，失败原因在 `errors`。详见 [读取稳定性](reliability.md)。
+
+`search` 的偏好参数为 `--sort`、`--seller`、`--min-price`、`--max-price` 和 `--promotions`，`--latest` 等同于 `--sort latest`。每个平台支持的值见 [结果怎么排序](ranking.md)，不支持的组合返回 `invalid_input`。
+
+排序信息放在两处：
+
+- 顶层 `ranking`：`sort`、`scope`（`site` 为全站排序，`candidates` 为候选内排序）、`candidates` 候选数、`read_in_full` 打开正文数、`filtered_out`、`understood_from_query`。
+- 每条结果的 `site_rank` 和 `assessment`：`score`、`level`、`relevance`、`reasons`、`cautions`。按情况还有 `commercial`、`commercial_signs`、`suspicious`、`variant`、`seller_type` 和 `adjusted_rating`。
+
+`score` 只用于同一次搜索内比较。0.7.0 起，小红书结果不再包含 `requested_sort`、`applied_sort`、`sort_verified`、`original_query` 和 `effective_query`，改用 `ranking` 和 `query`。
+
+`compare` 的 `markets` 列出每个平台的 `min`、`median`、`max`、`sample_size`、`excluded`、`lowest` 和失败原因，`items` 是计入比较的商品。
 
 默认 limit=3（上限10），正文上限12000字符，评论上限5条（可用 --comment-limit 0 禁用）。不自动翻页，不主动多次刷新。
 

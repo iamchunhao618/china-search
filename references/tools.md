@@ -6,17 +6,26 @@
 
 | 任务 | 入口 | 需要进一步核实 |
 | --- | --- | --- |
-| 小红书发现/正文 | `search --platform xiaohongshu` / `fetch` | 发布日期、图片里的信息。`--latest` 只表达意图，站内排序未确认 |
+| 小红书发现/正文 | `search --platform xiaohongshu` / `fetch` | 发布日期、图片里的信息。`--latest` 只在首页候选里排序 |
 | 知乎经验与观点 | `search --platform zhihu` / `fetch` | 问题页只含首屏回答，不代表全部观点 |
 | 豆瓣书影音 | `search --platform douban` / `fetch` | 一次只查一类，搜索词里写明图书、电影或音乐。未登录很容易限流 |
 | 贴吧讨论 | `search --platform tieba` / `fetch` | 只含前几楼，注意帖子年份 |
 | B站搜索/简介 | `search --platform bilibili` / `fetch` | 默认没有字幕，也没有观看视频。结果可能不相关 |
 | 点评商家搜索/详情 | `search --platform dianping --city` / `fetch` | 逐条评价另在可见页面读，评分和评价数不是评论内容 |
-| 闲鱼、淘宝商品 | `search --platform xianyu` 或 `taobao` / `fetch` | 见 [购物与监控](shopping.md) |
+| 闲鱼、淘宝、京东商品 | `search --platform xianyu`、`taobao` 或 `jd` / `fetch` | 见 [购物与监控](shopping.md) |
+| 同一商品跨平台比价 | `compare "型号 版本 容量"` | 规格、运费和优惠资格。闲鱼是二手挂牌价 |
 | 携程机票/火车/酒店 | 本机 OpenCLI `ctrip` 对应只读命令或页面 | 适用日期、产品条件、库存和总价 |
 | 携程游记正文 | `fetch` | 体验日期与当前产品规则不同 |
 | 景点/门票 | `ctrip attraction` 发现 → 浏览器读具体产品页 | 列表评分不等于门票价格与库存 |
 | 高德地点/附近/路线 | `search --platform amap` / `route` | Key、覆盖区域、同名地点、交通方式和时间口径 |
+
+## 排序和偏好
+
+默认按综合质量排序。用户明确提出时才加 `--sort`、`--seller`、`--min-price`、`--max-price` 或 `--promotions`。
+
+- 每条结果的 `assessment` 写明依据。`commercial`、`cautions` 和 `suspicious` 要转告用户，说成“看起来像”，不要说成事实。
+- `ranking.scope` 为 `candidates` 时，“最新”“最便宜”只代表这次读到的候选。
+- `score` 只能在同一次搜索里比较，不要报给用户。
 
 一次只运行一条站点命令。浏览器按顺序处理，同时发起多条只会排队。
 
@@ -56,4 +65,4 @@ opencli ctrip attraction 携程城市ID --limit 5 --trace off -f json
 <技能入口> route --origin 经度,纬度 --destination 经度,纬度 --mode transit --city 合肥 --date YYYY-MM-DD --time HH:MM
 ```
 
-高德参数与预计时间限制见 [地图接口说明](../docs/amap.md)，字段契约见 [CLI契约](../docs/cli-contract.md)。官方路线接口需要 `AMAP_API_KEY`；公交的城市不是携程城市ID。跨平台来源可用 `ingest` 整理，当前程序不自动执行实体合并或排名。
+高德参数与预计时间限制见 [地图接口说明](../docs/amap.md)，字段契约见 [CLI契约](../docs/cli-contract.md)。官方路线接口需要 `AMAP_API_KEY`；公交的城市不是携程城市ID。跨平台来源可用 `ingest` 整理，当前程序不自动合并不同平台的同一商家。

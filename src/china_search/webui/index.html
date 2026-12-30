@@ -28,6 +28,12 @@
       <button type="submit" class="primary" id="go">搜索</button>
     </div>
     <fieldset class="sites" id="sites"><legend class="sr">选择站点</legend></fieldset>
+    <div class="filters" id="filters">
+      <label>排序<select name="sort"></select></label>
+      <label>推广内容<select name="promotions"><option value="">降低排名</option><option value="hide">不显示</option><option value="keep">不影响排名</option></select></label>
+      <label data-goods>卖家<select name="seller"></select></label>
+      <span data-goods>价格<input name="min_price" type="number" min="0" step="0.01" inputmode="decimal" placeholder="最低" aria-label="最低价">至<input name="max_price" type="number" min="0" step="0.01" inputmode="decimal" placeholder="最高" aria-label="最高价"></span>
+    </div>
   </form>
   <div class="desk" id="desk">
     <div id="results" class="results" aria-live="polite"></div>
@@ -37,10 +43,11 @@
 
 <section id="view-prices" hidden>
   <div class="head"><h1>价格监控</h1><button type="button" id="new-watch">新建监控</button></div>
-  <p class="note">记录闲鱼和淘宝的挂牌价样本。挂牌价不等于成交价，规格、成色和运费需要自己核对。打开页面时手动采样，或让 ChatGPT 的定时任务调用。</p>
+  <p class="note">记录京东、淘宝和闲鱼的挂牌价样本。挂牌价不等于成交价，规格、成色和运费需要自己核对。打开页面时手动采样，或让 ChatGPT 的定时任务调用。</p>
   <form id="watch-form" class="panel grid" hidden>
-    <label>平台<select name="platform"><option value="xianyu">闲鱼</option><option value="taobao">淘宝</option></select></label>
-    <label class="wide">商品关键词或链接<input name="target" required maxlength="2000" placeholder="例如 Switch OLED 日版"></label>
+    <label>平台<select name="platform"></select></label>
+    <label>卖家<select name="seller"></select></label>
+    <label class="half">商品关键词或链接<input name="target" required maxlength="2000" placeholder="例如 Switch OLED 日版"></label>
     <label>标题必须包含<input name="required" maxlength="300" placeholder="用空格分开"></label>
     <label>标题排除<input name="excluded" maxlength="300" placeholder="例如 维修 求购"></label>
     <label>最低价<input name="min" type="number" min="0" step="0.01" inputmode="decimal"></label>

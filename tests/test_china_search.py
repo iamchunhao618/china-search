@@ -217,7 +217,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(plan("高分科幻小说")["platforms"], ["douban", "zhihu"])
         self.assertEqual(plan("知乎 机械键盘")["platforms"], ["zhihu"])
         self.assertEqual(plan("合肥餐厅差评")["platforms"], ["dianping", "xiaohongshu"])
-        self.assertEqual(len(plan("黄山", "all")["platforms"]), 9)
+        self.assertEqual(len(plan("黄山", "all")["platforms"]), 10)
+        self.assertEqual(plan("iPhone 15 多少钱")["platforms"], ["jd", "taobao", "xianyu"])
+        self.assertEqual(plan("京东 显示器")["platforms"], ["jd"])
 
     def test_no_silent_shanghai_default(self):
         with self.assertRaises(SearchError):
@@ -371,7 +373,7 @@ class OpenCLITests(unittest.TestCase):
             self.assertEqual(search("餐厅", "dianping")["status"], "handoff_required")
             result = search("--help", "dianping", city_id=110)
         invoke.assert_called_once()
-        self.assertEqual(invoke.call_args.args[0][-6:], ["--city", "110", "--limit", "3", "--", "--help"])
+        self.assertEqual(invoke.call_args.args[0][-6:], ["--city", "110", "--limit", "15", "--", "--help"])
         self.assertEqual(result["provider"], "opencli")
         item = result["items"][0]
         self.assertEqual(item["original_url"], DP)

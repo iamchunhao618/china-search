@@ -18,14 +18,21 @@ from .core import SearchError
 
 INSTRUCTIONS = """Read Chinese sites through the user's own signed-in browser. Use search_many when the user has not
 named a site, search for one site, then fetch the sources you rely on. Results with a cache field were read earlier.
-When cache.stale is true, say so. Login and verification must be completed by the user in Edge."""
+When cache.stale is true, say so. Login and verification must be completed by the user in Edge.
+Results are ordered by evidence. Each item's assessment lists what was observed. Pass its commercial notice, cautions
+and suspicious flag on to the user as a judgement from visible text, not as a fact."""
 server = FastMCP("China Search", instructions=INSTRUCTIONS, host="127.0.0.1", port=8765, stateless_http=True,
                  json_response=True, log_level="WARNING")
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
 LOCAL_WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
 Query = Annotated[str, Field(min_length=1, max_length=250)]
 Limit = Annotated[int, Field(ge=1, le=8)]
-Platform = Literal["xiaohongshu", "zhihu", "douban", "tieba", "bilibili", "dianping", "ctrip", "amap", "xianyu", "taobao"]
+Platform = Literal["xiaohongshu", "zhihu", "douban", "tieba", "bilibili", "dianping", "ctrip", "amap", "xianyu", "taobao", "jd"]
+Market = Literal["xianyu", "taobao", "jd"]
+Sort = Literal["best", "site", "latest", "popular", "sales", "price_asc", "price_desc"]
+Seller = Literal["any", "personal", "official", "self_operated"]
+Promotions = Literal["demote", "hide", "keep"]
+Money = Annotated[float, Field(ge=0, le=100000000, allow_inf_nan=False)]
 
 
 def tool(annotations, *, meta=None):
@@ -56,35 +63,57 @@ def status() -> dict[str, Any]:
 @tool(READ_ONLY)
 def search(platform: Platform, query: Query, city: Query | None = None, near: Query | None = None, location: str | None = None,
            radius: Annotated[int, Field(ge=1, le=50000)] = 3000, limit: Limit = 5,
-           latest: bool = False, poi_types: str | None = None, refresh: bool = False) -> dict[str, Any]:
+           latest: bool = False, poi_types: str | None = None, refresh: bool = False, sort: Sort | None = None,
+           seller: Seller | None = None, min_price: Money | None = None, max_price: Money | None = None,
+           promotions: Promotions | None = None) -> dict[str, Any]:
     """Search one site: Xiaohongshu notes, Zhihu answers and articles, Douban books, films and music, Tieba threads,
-    Bilibili videos, Dianping shops (city required), Ctrip place suggestions, AMap POIs, or Xianyu/Taobao products.
+    Bilibili videos, Dianping shops (city required), Ctrip place suggestions, AMap POIs, or Xianyu, Taobao and JD products.
 
     AMap accepts city, near or GCJ-02 location, radius in meters and optional six-digit poi_types
-    separated by |. Resolve location_candidates before searching nearby. latest applies to Xiaohongshu.
+    separated by |. Resolve location_candidates before searching nearby.
+    The default order weighs relevance, first-hand detail, reception and signs of advertising. Set a preference only when
+    the user states one: sort (latest and popular for content sites; sales, price_asc and price_desc for shops; site keeps
+    the site's order), seller (Xianyu personal by default or any; Taobao official; JD official or self_operated),
+    min_price and max_price in yuan, promotions (demote by default, hide or keep). latest is an older form of sort=latest.
+    ranking.scope tells whether a sort covers the whole site or only the candidates read.
     Open the actual source before reporting detailed facts. Ctrip suggestions do not contain quotes.
     Results up to 10 minutes old may be reused. Set refresh only when the user needs a new read.
     """
     return service.search(platform, query, city=city, near=near, location=location, radius=radius, limit=limit,
-                          latest=latest, poi_types=poi_types, refresh=refresh)
+                          latest=latest, poi_types=poi_types, refresh=refresh, sort=sort, seller=seller, min_price=min_price,
+                          max_price=max_price, promotions=promotions)
 
 
 @tool(READ_ONLY)
 def search_many(query: Query, platforms: Annotated[list[Platform], Field(min_length=1, max_length=5)] | None = None,
-                city: Query | None = None, limit: Annotated[int, Field(ge=1, le=5)] = 3) -> dict[str, Any]:
+                city: Query | None = None, limit: Annotated[int, Field(ge=1, le=5)] = 3,
+                sort: Literal["best", "site", "latest", "popular"] | None = None, promotions: Promotions | None = None) -> dict[str, Any]:
     """Search several sites for one question. Without platforms, suitable sites are chosen from the query.
 
     Sites run one after another, about 5 seconds each. coverage lists what every site returned, including failures.
     Do not present missing sites as having no results. Call again for remaining_platforms when it is present.
     """
-    return service.search_many(query, platforms, city=city, limit=limit)
+    return service.search_many(query, platforms, city=city, limit=limit, sort=sort, promotions=promotions)
+
+
+@tool(READ_ONLY)
+def compare_products(query: Query, platforms: Annotated[list[Market], Field(min_length=1, max_length=3)] | None = None, city: Query | None = None,
+                     seller: Seller | None = None, min_price: Money | None = None, max_price: Money | None = None,
+                     limit: Annotated[int, Field(ge=1, le=8)] = 4) -> dict[str, Any]:
+    """Compare one product across JD, Taobao and Xianyu. Give the exact model, edition and capacity in query.
+
+    markets holds the lowest, median and highest believable price of each site. Accessories, other models, placeholder
+    prices and unusually low prices are left out and counted in excluded. Keep new retail prices apart from Xianyu's
+    second-hand asking prices, and report sites that failed. To follow a price over time, use price_watch.
+    """
+    return service.compare(query, platforms, limit=limit, city=city, seller=seller, min_price=min_price, max_price=max_price)
 
 
 @tool(READ_ONLY)
 def fetch(url: Annotated[str, Field(min_length=10, max_length=8192)], from_open_tab: bool = False,
           refresh: bool = False) -> dict[str, Any]:
     """Read an original note, Zhihu question, answer or article, Douban entry, Tieba thread, shop, Ctrip page,
-    Bilibili video or Xianyu/Taobao product.
+    Bilibili video or Xianyu, Taobao or JD product. assessment.commercial marks a page that may serve a sale.
 
     Xiaohongshu reads up to five visible top-level text comments when available. A Zhihu question returns its first
     visible answers. Check reviews and reviews_status separately from the main text.
@@ -132,22 +161,22 @@ def local_video_report(report_id: Annotated[str, Field(pattern=r"^video_[a-f0-9]
 
 
 @tool(LOCAL_WRITE)
-def price_watch(action: Literal["create", "list", "pause", "resume"], platform: Literal["xianyu", "taobao"] = "xianyu",
+def price_watch(action: Literal["create", "list", "pause", "resume"], platform: Market = "xianyu",
                 query: Query | None = None, url: str | None = None, watch_id: str | None = None,
                 required_terms: list[str] | None = None, excluded_terms: list[str] | None = None,
                 min_price: float | None = None, max_price: float | None = None, target_price: float | None = None,
                 city: Query | None = None, sample_limit: Annotated[int, Field(ge=1, le=20)] = 10,
-                interval_minutes: Annotated[int, Field(ge=60, le=10080)] = 1440) -> dict[str, Any]:
+                interval_minutes: Annotated[int, Field(ge=60, le=10080)] = 1440, seller: Seller | None = None) -> dict[str, Any]:
     """Save/list/pause/resume a local price watch, not a schedule. Choose a keyword OR one product URL.
 
     Define exact model, edition, capacity or condition using required/excluded title terms.
     interval_minutes is a minimum collection interval. Schedule price_sample in a supported host task
-    after the user specifies when. Identical definitions return the same watch_id.
+    after the user specifies when. Identical definitions return the same watch_id. seller works as in search.
     """
     return service.run(lambda _: prices.safe_store(
         prices.watch, action, platform=platform, query=query, url=url, watch_id=watch_id, required_terms=required_terms,
         excluded_terms=excluded_terms, min_price=min_price, max_price=max_price, target_price=target_price, city=city,
-        sample_limit=sample_limit, interval_minutes=interval_minutes))
+        sample_limit=sample_limit, interval_minutes=interval_minutes, seller=seller))
 
 
 @tool(LOCAL_WRITE)

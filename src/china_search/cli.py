@@ -10,6 +10,7 @@ import sys
 from . import __version__
 from .browser import HOMES
 from .core import PLATFORMS, SearchError, batch
+from .ranking import GOODS, SELLER_NAMES, SORT_NAMES
 
 
 def integer(low, high):
@@ -59,7 +60,7 @@ def doctor():
                 "opencli_dianping_search": "city_required", "local_web_page": "implemented", "result_cache": "local_sqlite",
                 "amap_place_search": "implemented_key_required", "amap_nearby_search": "implemented_key_required",
                 "amap_route": "implemented_key_required", "scenario_orchestration": "skill_guided",
-                "marketplace_search_detail": "opencli_required", "price_history": "local_sqlite",
+                "marketplace_search_detail": "opencli_required", "marketplace_compare": "jd_taobao_xianyu", "price_history": "local_sqlite",
                 "price_monitor_schedule": "external_host_required",
                 "browser_read_search": "experimental_optional_dependency", "user_caption_import": "implemented",
                 "platform_subtitle_fetch": "not_implemented", "review_pagination": "not_implemented",
@@ -87,13 +88,27 @@ def parser():
                              help="默认用 OpenCLI 实时搜索，本机未安装或未连通时返回宿主搜索计划")
             cmd.add_argument("--city-id", type=integer(1, 99999))
             cmd.add_argument("--headful", action="store_true")
-            cmd.add_argument("--latest", action="store_true", help="小红书按最新请求，排序结果会标为未核实")
+            cmd.add_argument("--sort", choices=tuple(SORT_NAMES), help="默认综合质量。内容平台可用 latest/popular，商品可用 sales/price_asc/price_desc，site 保留站点原序")
+            cmd.add_argument("--latest", action="store_true", help="等同于 --sort latest")
+            cmd.add_argument("--promotions", choices=("demote", "hide", "keep"), help="疑似推广内容：靠后（默认）、隐藏或不处理")
+            cmd.add_argument("--seller", choices=tuple(SELLER_NAMES), help="闲鱼默认 personal，淘宝可选 official，京东可选 official/self_operated")
+            cmd.add_argument("--min-price", type=float)
+            cmd.add_argument("--max-price", type=float)
             cmd.add_argument("--refresh", action="store_true", help="不使用 10 分钟内的本机缓存")
             center = cmd.add_mutually_exclusive_group()
             center.add_argument("--near", help="高德周边搜索中心地标，需指定城市")
             center.add_argument("--location", help="高德 GCJ-02 经度,纬度")
             cmd.add_argument("--radius", type=integer(1, 50000), default=3000, help="高德周边半径，单位米")
             cmd.add_argument("--types", help="高德六位 POI 分类，如餐饮 050000")
+    cmd = commands.add_parser("compare", help="在京东、淘宝和闲鱼之间比较同一商品的可信价格")
+    cmd.add_argument("query", help="写明型号、版本和容量")
+    cmd.add_argument("--platform", action="append", choices=GOODS, help="可重复，默认三个平台都查")
+    cmd.add_argument("--seller", choices=tuple(SELLER_NAMES))
+    cmd.add_argument("--min-price", type=float)
+    cmd.add_argument("--max-price", type=float)
+    cmd.add_argument("--city", help="仅用于闲鱼")
+    cmd.add_argument("--limit", type=integer(1, 10), default=4)
+    cmd.add_argument("--refresh", action="store_true", help="不使用 10 分钟内的本机缓存")
     cmd = commands.add_parser("route", help="高德步行/公交/驾车路线与预计耗时，需本机 Key")
     cmd.add_argument("--origin", required=True, help="已核实起点的 GCJ-02 经度,纬度")
     cmd.add_argument("--destination", required=True, help="已核实终点的 GCJ-02 经度,纬度")
@@ -134,7 +149,8 @@ def parser():
     cmd.add_argument("--platform", choices=tuple(HOMES), required=True)
     cmd = commands.add_parser("price-watch", help="管理本地价格监控定义，定时运行由宿主调度")
     cmd.add_argument("action", choices=("create", "list", "pause", "resume"))
-    cmd.add_argument("--platform", choices=("xianyu", "taobao"), default="xianyu")
+    cmd.add_argument("--platform", choices=GOODS, default="xianyu")
+    cmd.add_argument("--seller", choices=tuple(SELLER_NAMES), help="关键词监控的卖家条件，闲鱼默认 personal")
     cmd.add_argument("--query")
     cmd.add_argument("--url")
     cmd.add_argument("--watch-id")
@@ -166,10 +182,11 @@ def live_search(args):
         return search(args.query, args.platform, **options)
     platforms = choose_platforms(args.query, args.platform)
     if len(platforms) == 1:
-        result = service.search(platforms[0], args.query, city=args.city, limit=args.limit, latest=args.latest, refresh=args.refresh)
+        result = service.search(platforms[0], args.query, city=args.city, limit=args.limit, latest=args.latest, refresh=args.refresh, sort=args.sort,
+                                seller=args.seller, min_price=args.min_price, max_price=args.max_price, promotions=args.promotions)
     else:
         result = service.search_many(args.query, platforms, city=args.city, limit=args.limit, refresh=args.refresh, start_before=240,
-                                     most=len(platforms))
+                                     most=len(platforms), sort=args.sort or ("latest" if args.latest else None), promotions=args.promotions)
     if args.provider == "auto" and result["status"] in opencli.FALLBACK_CODES:
         return {**search(args.query, args.platform, **{**options, "provider": "native"}),
                 "fallback_reason": result["status"], "errors": result.get("errors", [])}
@@ -187,10 +204,14 @@ def run(args):
             return prices.safe_store(prices.watch, args.action, platform=args.platform, query=args.query, url=args.url,
                                      watch_id=args.watch_id, required_terms=args.require, excluded_terms=args.exclude,
                                      min_price=args.min_price, max_price=args.max_price, target_price=args.target_price,
-                                     city=args.city, sample_limit=args.limit, interval_minutes=args.interval_minutes)
+                                     city=args.city, sample_limit=args.limit, interval_minutes=args.interval_minutes, seller=args.seller)
         if args.command == "price-sample":
             return prices.safe_store(prices.sample, args.watch_id)
         return prices.safe_store(prices.history, args.watch_id, limit=args.limit)
+    if args.command == "compare":
+        from . import service
+        return service.compare(args.query, args.platform, limit=args.limit, city=args.city, seller=args.seller, min_price=args.min_price,
+                               max_price=args.max_price, refresh=args.refresh)
     if args.command == "doctor":
         return doctor()
     if args.command == "ui":

@@ -15,10 +15,12 @@ def choose_platforms(query: str, requested: str) -> list[str]:
         "douban": r"豆瓣|douban", "tieba": r"贴吧|tieba",
         "dianping": r"点评|dianping", "ctrip": r"携程|ctrip|trip\.com",
         "bilibili": r"b站|bilibili|哔哩",
-        "xianyu": r"闲鱼|xianyu|goofish", "taobao": r"淘宝|天猫|taobao|tmall",
+        "xianyu": r"闲鱼|xianyu|goofish", "taobao": r"淘宝|天猫|taobao|tmall", "jd": r"京东|(?<![a-z])jd(?![a-z])",
     }.items() if re.search(pattern, query, re.I)]
     if explicit:
         return explicit
+    if re.search(r"比价|多少钱|哪里买|哪家便宜|旗舰店|二手", query):
+        return ["jd", "taobao", "xianyu"] if "二手" not in query else ["xianyu"]
     if re.search(r"教程|视频|字幕|STM|显微镜|原理", query, re.I):
         return ["bilibili", "zhihu"]
     if re.search(r"餐厅|餐馆|吃饭|差评|人均|探店", query):

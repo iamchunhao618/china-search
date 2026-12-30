@@ -13,6 +13,7 @@ import time
 from . import marketplace
 from .config import data_dir
 from .core import SearchError, batch, now
+from .ranking import SELLERS, Preferences
 
 RETRY_FAILED_S = 120
 
@@ -62,14 +63,27 @@ def money_bound(value):
     return value
 
 
+def definition(config):
+    encoded = json.dumps(config, ensure_ascii=False, sort_keys=True)
+    return encoded, "watch_" + hashlib.sha256(encoded.encode()).hexdigest()[:20]
+
+
+def read_market(config):
+    if config["url"]:
+        return marketplace.fetch_product(config["url"])
+    # Watches from earlier versions took the site's first results. Changing that would look like a price change.
+    prefs = Preferences(seller=config["seller"], min_price=config["min_price"], max_price=config["max_price"]) if config.get("selection") else Preferences(sort="site")
+    return marketplace.search_products(config["query"], config["platform"], limit=config["sample_limit"], city=config["city"], prefs=prefs)
+
+
 def watch(action, *, platform="xianyu", query=None, url=None, required_terms=None, excluded_terms=None,
           min_price=None, max_price=None, target_price=None, city=None, sample_limit=10,
-          interval_minutes=1440, watch_id=None, path=None):
+          interval_minutes=1440, watch_id=None, path=None, seller=None):
     if action not in ("create", "list", "pause", "resume"):
         raise SearchError("invalid_input", "监控操作须为 create/list/pause/resume。")
     if action == "create":
         if platform not in marketplace.MARKETS or bool(query) == bool(url):
-            raise SearchError("invalid_input", "请选择闲鱼或淘宝，并且只提供搜索词或单一商品链接。")
+            raise SearchError("invalid_input", "请选择闲鱼、淘宝或京东，并且只提供搜索词或单一商品链接。")
         if query is not None and (not isinstance(query, str) or not query.strip() or len(query) > 250):
             raise SearchError("invalid_input", "搜索词长度须为1–250。")
         if url:
@@ -89,10 +103,17 @@ def watch(action, *, platform="xianyu", query=None, url=None, required_terms=Non
                       required_terms=terms(required_terms or []), excluded_terms=terms(excluded_terms or []),
                       min_price=low, max_price=high, target_price=target, city=city.strip() if city else None,
                       sample_limit=sample_limit, interval_minutes=interval_minutes)
-        encoded = json.dumps(config, ensure_ascii=False, sort_keys=True)
-        watch_id = "watch_" + hashlib.sha256(encoded.encode()).hexdigest()[:20]
+        if seller is not None and (url or seller not in SELLERS[platform]):
+            raise SearchError("invalid_input", "卖家条件仅适用于关键词监控，该平台支持：" + "、".join(SELLERS[platform]) + "。")
+        encoded, watch_id = definition(config)
+        if query:
+            earlier = watch_id
+            encoded, watch_id = definition({**config, "seller": seller or ("personal" if platform == "xianyu" else "any"), "selection": "matched"})
     with closing(connect(path)) as db:
-        if action == "create":
+        if action == "create" and query and seller is None and db.execute("SELECT 1 FROM price_watches WHERE id=?", (earlier,)).fetchone():
+            # The same watch from an earlier version keeps its ID, its history and its way of sampling.
+            watch_id = earlier
+        elif action == "create":
             db.execute("INSERT OR IGNORE INTO price_watches(id, config, created_at) VALUES (?, ?, ?)",
                        (watch_id, encoded, now()))
         elif action in ("pause", "resume"):
@@ -133,6 +154,8 @@ def summarize(result, config, previous):
             reason = "required_term_missing"
         elif any(word in title for word in config["excluded_terms"]):
             reason = "excluded_term"
+        elif config.get("selection") and (notes := item.get("assessment") or {}) and (notes.get("suspicious") or notes.get("variant") or notes.get("relevance", 1) < 0.45):
+            reason = notes.get("suspicious") or ("other_variant" if notes.get("variant") else "not_relevant")
         elif value is None:
             reason = "price_unverified"
         elif config["min_price"] is not None and value < config["min_price"]:
@@ -217,8 +240,7 @@ def sample(watch_id, *, path=None):
                 db.execute("ROLLBACK")
             raise
     try:
-        response = marketplace.fetch_product(config["url"]) if config["url"] else marketplace.search_products(
-            config["query"], config["platform"], limit=config["sample_limit"], city=config["city"])
+        response = read_market(config)
         summary = summarize(response, config, previous)
         result = batch(status="partial" if summary["observations"] else "insufficient_samples",
                        reason_codes=["listing_price_sample"] if summary["observations"] else ["no_usable_price_samples"],

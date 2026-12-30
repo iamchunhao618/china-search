@@ -26,6 +26,7 @@ const remember = (key, value) => { try { localStorage.setItem(key, JSON.stringif
 const recall = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
 
 let sites = {};
+let known = {goods: [], sorts: {}, sellers: {}, sort_names: {}, seller_names: {}};
 const DEFAULT_SITES = ['xiaohongshu', 'zhihu', 'bilibili'];
 const LINK = /https:\/\/[^\s，。、]+/;
 
@@ -51,10 +52,33 @@ function metaLine(item) {
   const parts = [
     price != null && make('span', {className: 'price'}, money(price) + (facts.price_per_person ? ' / 人' : '')),
     ratingText(facts), KIND[item.kind], item.author, facts.forum && facts.forum + (facts.forum.endsWith('吧') ? '' : '吧'), when(item), facts.duration,
-    facts.servesCuisine, facts.district, facts.condition, facts.location,
+    facts.servesCuisine, facts.district, facts.shop, facts.sales, facts.condition, facts.location, facts.wanted && facts.wanted + ' 人想要',
     ...metricTexts(item, ['view', 'upvote', 'like', 'comment', 'reply']),
   ];
   return make('div', {className: 'meta'}, parts.filter(Boolean).map((part) => part.nodeType ? part : make('span', {}, String(part))));
+}
+
+// What the ranking noticed. Signs of a sale come first and stand out; none of it is proof.
+const saleText = (item) => {
+  const {commercial, commercial_signs: signs = []} = item.assessment || {};
+  return commercial ? (commercial === 'likely' ? '很可能是商业推广' : '可能带有商业利益') + (signs.length ? '：' + signs.slice(0, 2).join('；') : '') : null;
+};
+// The signs of a sale are told once, in their own line.
+const cautionsOf = ({cautions = [], commercial_signs: signs = [], commercial} = {}) => cautions.filter((text) => !commercial || !signs.some((sign) => text.includes(sign)));
+function verdict(item) {
+  const {reasons = [], suspicious} = item.assessment || {};
+  const sale = saleText(item), cautions = cautionsOf(item.assessment);
+  return [sale && make('p', {className: 'flag'}, sale), suspicious && cautions.length ? make('p', {className: 'flag'}, cautions.join('；')) : null,
+    reasons.length || (cautions.length && !suspicious) ? make('p', {className: 'why'}, [reasons.join('，'), suspicious ? '' : cautions.length ? '注意：' + cautions.join('，') : ''].filter(Boolean).join('。')) : null];
+}
+function orderText(result) {
+  const order = result.ranking;
+  if (!order) return result.items?.length ? '按站点原来的顺序' : null;
+  const range = order.price_range;
+  return [order.sort === 'best' ? '按综合质量排序' : order.sort === 'site' ? '按站点原来的顺序' : order.scope === 'site' ? '按站点的“' + order.sort_name + '”排序' : '在首页候选中按“' + order.sort_name + '”排序',
+    '看了 ' + order.candidates + ' 条候选' + (order.read_in_full ? '，打开了其中 ' + order.read_in_full + ' 篇正文' : ''),
+    order.seller && '优先' + known.seller_names[order.seller], range && '价格 ' + (range[0] ?? 0) + ' 至 ' + (range[1] ?? '不限'),
+    order.filtered_out && '去掉了 ' + order.filtered_out + ' 条'].filter(Boolean).join('，') + '。';
 }
 
 function problem(result, retry) {
@@ -74,6 +98,7 @@ function problem(result, retry) {
 // ---------- search
 let run = null;
 const shown = new Map();
+const markets = new Map();
 let current = null;
 
 function chosen() {
@@ -97,14 +122,32 @@ function showResult(platform, part, result, reload) {
   part.state.textContent = failed ? '' : [items.length ? items.length + ' 条' : '', result.cache?.hit ? ago(result.cache.age_s) + '读取' : ''].filter(Boolean).join('，');
   const nodes = [];
   if (failed || result.cache?.stale) nodes.push(problem(result, reload));
+  if (items.length) nodes.push(make('p', {className: 'how'}, orderText(result)));
   if (items.length) nodes.push(make('ul', {className: 'list'}, items.map((item) => {
     const row = make('button', {type: 'button', className: 'hit', onclick: () => openItem(item, row)},
-      make('b', {}, item.title || '（无标题）'), item.snippet ? make('p', {}, item.snippet) : null, metaLine(item));
+      make('b', {}, item.title || '（无标题）'), item.snippet ? make('p', {}, item.snippet) : null, metaLine(item), ...verdict(item));
     return make('li', {}, row);
   })));
   else if (!failed) nodes.push(make('p', {className: 'none'}, result.reason_codes?.includes('empty_search_unverified') ? '站点没有返回内容，无法确认是否真的没有结果。' : '没有找到相关内容。换个说法，或减少关键词试试。'));
+  if (items.length && !result.cache?.stale && result.limitations?.length) nodes.push(make('p', {className: 'how'}, result.limitations.join('')));
   part.body.replaceChildren(...nodes);
+  if (known.goods.includes(platform)) { markets.set(platform, result.market || {}); compareBox(); }
   tools();
+}
+
+// Marketplaces side by side, once two of them were asked for.
+function compareBox() {
+  const box = $('compare');
+  if (!box) return;
+  const rows = [...markets].filter(([, entry]) => entry);
+  box.hidden = markets.size < 2 || !rows.some(([, entry]) => entry.sample_size);
+  const price = (value) => make('td', {className: 'n'}, value == null ? '—' : money(value));
+  box.replaceChildren(make('h2', {}, '各平台价格'), make('div', {className: 'scroll'}, make('table', {},
+    make('thead', {}, make('tr', {}, make('th', {}, '平台'), ...['最低', '中位', '最高', '样本'].map((name) => make('th', {className: 'n'}, name)), make('th', {}, '最低价商品'))),
+    make('tbody', {}, rows.map(([platform, entry]) => make('tr', {}, make('td', {}, sites[platform] + (platform === 'xianyu' ? '（二手）' : '')),
+      price(entry.min), price(entry.median), price(entry.max), make('td', {className: 'n'}, String(entry.sample_size || 0)),
+      make('td', {}, safeLink(entry.lowest?.canonical_url) ? make('a', {href: entry.lowest.canonical_url, target: '_blank', rel: 'noopener noreferrer'}, entry.lowest.title || '打开') : '没有可比的商品')))))),
+    make('p', {className: 'how'}, '只统计型号相符、价格可信的商品，配件、占位价和明显偏低的价格不计入。都是页面展示价，规格、运费和优惠资格需要自己核对。'));
 }
 
 function tools() {
@@ -117,15 +160,40 @@ function tools() {
 
 function resultFrame(platforms) {
   shown.clear();
+  markets.clear();
   closeReader();
   const parts = new Map(platforms.map((platform) => [platform, siteBox(platform)]));
   const bar = make('div', {className: 'tools', id: 'tools', hidden: true}, make('span'),
     make('button', {type: 'button', className: 'plain', onclick: copyAll}, '复制全部为 Markdown'));
-  $('results').replaceChildren(bar, ...[...parts.values()].map((part) => part.box));
+  $('results').replaceChildren(bar, make('section', {id: 'compare', className: 'panel compare', hidden: true, 'aria-label': '各平台价格'}), ...[...parts.values()].map((part) => part.box));
   return parts;
 }
 
-async function search(query, city, platforms) {
+// ---------- preferences. Each site is sent only what it can do.
+const filter = (name) => $('form').elements[name];
+const fill = (select, options) => {
+  const before = select.value;
+  select.replaceChildren(...options.map(([value, label]) => make('option', {value}, label)));
+  select.value = options.some(([value]) => value === before) ? before : options[0][0];
+};
+const union = (table, platforms) => [...new Set(platforms.flatMap((name) => table[name] || []))];
+function filters() {
+  const picked = chosen(), platforms = picked.length ? picked : Object.keys(sites), goods = platforms.filter((name) => known.goods.includes(name));
+  fill(filter('sort'), [['', known.sort_names.best], ...union(known.sorts, platforms).filter((name) => name !== 'best').map((name) => [name, known.sort_names[name]])]);
+  fill(filter('seller'), [['', goods.length === 1 && goods[0] === 'xianyu' ? '优先个人' : '默认'], ...union(known.sellers, goods).map((name) => [name, known.seller_names[name]])]);
+  for (const label of document.querySelectorAll('#filters [data-goods]')) label.hidden = !goods.length;
+}
+function wishes() {
+  const number = (name) => filter(name).value === '' || filter(name).closest('[data-goods]').hidden ? null : Number(filter(name).value);
+  return {city: $('city').value.trim() || null, sort: filter('sort').value, seller: filter('seller').value, promotions: filter('promotions').value, min_price: number('min_price'), max_price: number('max_price')};
+}
+function fitting(platform, wish) {
+  const goods = known.goods.includes(platform), ranked = ['xiaohongshu', 'zhihu', 'bilibili', 'tieba'].includes(platform) || goods;
+  return {city: wish.city, sort: known.sorts[platform]?.includes(wish.sort) ? wish.sort : null, seller: known.sellers[platform]?.includes(wish.seller) ? wish.seller : null,
+    promotions: ranked && wish.promotions ? wish.promotions : null, min_price: goods ? wish.min_price : null, max_price: goods ? wish.max_price : null};
+}
+
+async function search(query, wish, platforms) {
   run?.abort();
   const mine = run = new AbortController();
   const parts = resultFrame(platforms);
@@ -137,7 +205,7 @@ async function search(query, city, platforms) {
     part.body.replaceChildren(make('div', {className: 'wait live'}, '正在读取' + sites[platform] + '，通常几秒内完成'));
     const clock = setInterval(() => { part.state.textContent = Math.round((Date.now() - started) / 1000) + ' 秒'; }, 500);
     try {
-      const result = await api('search', {platform, query, city: (refresh ? $('city').value.trim() : city) || null, limit: 8, refresh}, signal);
+      const result = await api('search', {platform, query, ...fitting(platform, refresh ? wishes() : wish), limit: known.goods.includes(platform) ? 10 : 8, refresh}, signal);
       if (part.box.isConnected) showResult(platform, part, result, () => read(platform, {refresh: true}));
     } catch {
       stopped(platform);
@@ -176,7 +244,7 @@ async function submit(event) {
   }
   let platforms = chosen();
   if (!platforms.length) platforms = (await api('suggest', {query: text})).platforms?.filter((name) => sites[name]) || DEFAULT_SITES;
-  await search(text, $('city').value.trim(), platforms);
+  await search(text, wishes(), platforms);
 }
 
 // ---------- reader
@@ -188,7 +256,7 @@ function closeReader() {
   current = null;
 }
 
-const DETAIL = {address: '地址', openingHours: '营业时间', servesCuisine: '菜系', district: '商圈', condition: '成色', location: '所在地', shop: '店铺', brand: '品牌', status: '状态', duration: '时长', category: '分类'};
+const DETAIL = {address: '地址', openingHours: '营业时间', servesCuisine: '菜系', district: '商圈', condition: '成色', location: '所在地', shop: '店铺', brand: '品牌', status: '状态', duration: '时长', category: '分类', sales: '销量', shop_rating: '店铺评分', good_rate: '好评率', seller_summary: '卖家', price_note: '价格说明'};
 function article(item) {
   const facts = item.facts || {};
   const text = item.body_text || item.description || '';
@@ -198,16 +266,20 @@ function article(item) {
   if (price != null) rows.unshift([facts.price_per_person ? '人均' : '挂牌价', money(price)]);
   const says = item.reviews || [];
   const listed = item.kind === 'answer' && current?.many;
+  const notices = (item.limitations || []).filter((line) => line.startsWith('提示：')), rest = (item.limitations || []).filter((line) => !line.startsWith('提示：'));
+  const {reasons = []} = item.assessment || {}, cautions = cautionsOf(item.assessment);
   return make('article', {className: 'article'},
     listed ? make('h2', {className: 'by'}, item.author || '匿名用户') : make('h2', {}, item.title || '（无标题）'),
     make('div', {className: 'meta'}, [!listed && KIND[item.kind], !listed && item.author, when(item), ...metricTexts(item)].filter(Boolean).map((part) => make('span', {}, part))),
+    notices.map((line) => make('p', {className: 'notice'}, line)),
+    reasons.length || cautions.length ? make('p', {className: 'why'}, [reasons.join('，'), cautions.length ? '注意：' + cautions.join('，') : ''].filter(Boolean).join('。')) : null,
     rows.length ? make('dl', {}, rows.flatMap(([name, value]) => [make('dt', {}, name), make('dd', {}, value)])) : null,
     text ? make('div', {className: 'text'}, text) : null,
     item.body_scope === 'article_excerpt' ? make('p', {className: 'note'}, '正文较长，这里只显示开头部分。') : null,
     says.length ? make('h3', {}, item.kind === 'thread' ? '前 ' + says.length + ' 个回帖' : '看到的 ' + says.length + ' 条评论') : null,
     says.length ? make('ul', {className: 'says'}, says.map((row) => make('li', {}, row.text,
       make('div', {className: 'meta'}, [row.author, row.rating_raw, row.published_at_raw, row.floor && row.floor + ' 楼'].filter(Boolean).map((part) => make('span', {}, part)))))) : null,
-    item.limitations?.length ? make('ul', {className: 'foot'}, item.limitations.map((line) => make('li', {}, line))) : null);
+    rest.length ? make('ul', {className: 'foot'}, rest.map((line) => make('li', {}, line))) : null);
 }
 
 async function openItem(item, row, refresh = false) {
@@ -252,7 +324,7 @@ async function openItem(item, row, refresh = false) {
 const plain = (text) => String(text || '').replace(/\s+/g, ' ').trim();
 const markdown = (item, full) => {
   const title = plain(item.title || item.canonical_url).replace(/[[\]]/g, '\\$&');
-  const info = [sites[item.platform], item.author, when(item), ...metricTexts(item, ['upvote', 'like', 'view'])].filter(Boolean).join('，');
+  const info = [sites[item.platform], item.author, when(item), ...metricTexts(item, ['upvote', 'like', 'view']), item.assessment?.commercial && (item.assessment.commercial === 'likely' ? '很可能是推广' : '可能有商业利益')].filter(Boolean).join('，');
   const text = full ? item.body_text || item.description : item.snippet;
   return `- [${title}](${item.canonical_url})（${info}）` + (text ? '\n  ' + (full ? String(text).trim().replace(/\n/g, '\n  ') : plain(text)) : '');
 };
@@ -301,7 +373,7 @@ async function connect() {
 // ---------- start screen and history
 function start(recentRows) {
   const again = (row) => make('button', {type: 'button', onclick: () => openRecent(row)}, row.label + '，' + (sites[row.platform] || row.platform));
-  const samples = [['合肥 书店', ['xiaohongshu', 'zhihu', 'bilibili']], ['机械键盘 入门', ['zhihu', 'tieba', 'bilibili']], ['黄山 两日游', ['xiaohongshu', 'zhihu']]];
+  const samples = [['合肥 书店', ['xiaohongshu', 'zhihu', 'bilibili']], ['机械键盘 入门', ['zhihu', 'tieba', 'bilibili']], ['黄山 两日游', ['xiaohongshu', 'zhihu']], ['罗技 G304 鼠标', ['jd', 'taobao', 'xianyu']]];
   $('results').replaceChildren(make('div', {className: 'start'},
     recentRows.length ? make('section', {}, make('h2', {}, '最近搜过'), make('div', {className: 'actions'}, recentRows.slice(0, 6).map(again))) : null,
     make('section', {}, make('h2', {}, '试试看'), make('div', {className: 'actions'}, samples.map(([query, platforms]) =>
@@ -312,6 +384,8 @@ async function openRecent(row) {
   $('q').value = row.arguments?.query || row.label;
   $('city').value = row.arguments?.city || '';
   choose([row.platform]);
+  const kept = row.arguments || {}, usual = {sort: 'best', promotions: 'demote', seller: row.platform === 'xianyu' ? 'personal' : 'any'};
+  for (const name of ['sort', 'seller', 'promotions', 'min_price', 'max_price']) filter(name).value = kept[name] == null || kept[name] === usual[name] ? '' : kept[name];
   run?.abort();
   run = null;
   $('go').textContent = '搜索';
@@ -416,7 +490,7 @@ async function watchCard(watch) {
     watch.active = !watch.active;
     await redraw();
   }}, watch.active ? '暂停' : '恢复');
-  const limits = [sites[watch.platform], watch.city, watch.required_terms?.length && '包含 ' + watch.required_terms.join('、'),
+  const limits = [sites[watch.platform], watch.seller && watch.seller !== 'any' && '优先' + known.seller_names[watch.seller], watch.city, watch.required_terms?.length && '包含 ' + watch.required_terms.join('、'),
     watch.excluded_terms?.length && '排除 ' + watch.excluded_terms.join('、'),
     (watch.min_price != null || watch.max_price != null) && '价格 ' + [watch.min_price != null ? money(watch.min_price) : '不限', watch.max_price != null ? money(watch.max_price) : '不限'].join(' 至 '),
     !watch.active && '已暂停'].filter(Boolean);
@@ -450,23 +524,29 @@ async function pricesView() {
   if (errors?.length) { $('watches').replaceChildren(problem({errors}, pricesView)); return; }
   $('watches').replaceChildren(...(watches.length ? await Promise.all(watches.map(watchCard)) : [make('p', {className: 'none'}, '还没有监控。新建一个，记录你关注商品的挂牌价变化。')]));
 }
+const marketOf = (link) => /goofish\.com/.test(link) ? 'xianyu' : /jd\.com/.test(link) ? 'jd' : 'taobao';
+function watchSellers() {
+  const form = $('watch-form').elements;
+  fill(form.seller, [['', form.platform.value === 'xianyu' ? '优先个人' : '默认'], ...(known.sellers[form.platform.value] || []).map((name) => [name, known.seller_names[name]])]);
+}
 async function saveWatch(event) {
   event.preventDefault();
   const form = event.target, data = new FormData(form);
   const words = (name) => String(data.get(name) || '').split(/\s+/).filter(Boolean);
   const number = (name) => data.get(name) === '' ? null : Number(data.get(name));
   const target = String(data.get('target')).trim(), link = LINK.exec(target)?.[0];
-  const result = await api('watch', {action: 'create', platform: link ? (/goofish\.com/.test(link) ? 'xianyu' : 'taobao') : data.get('platform'),
+  const result = await api('watch', {action: 'create', platform: link ? marketOf(link) : data.get('platform'), seller: link ? null : data.get('seller') || null,
     ...(link ? {url: link} : {query: target}), required_terms: words('required'), excluded_terms: words('excluded'),
     min_price: number('min'), max_price: number('max'), target_price: number('goal'), interval_minutes: Number(data.get('interval'))});
   const error = result.errors?.[0];
   form.querySelector('.error').textContent = error ? error.message : '';
-  if (!error) { form.reset(); form.hidden = true; await pricesView(); }
+  if (!error) { form.reset(); watchSellers(); form.hidden = true; await pricesView(); }
 }
 
 // ---------- shell
 function choose(platforms) {
   for (const box of document.querySelectorAll('#sites input')) box.checked = platforms.includes(box.value);
+  filters();
 }
 function route() {
   const tab = ['prices', 'recent'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'search';
@@ -500,9 +580,14 @@ window.addEventListener('hashchange', route);
 
 const state = await checkLink();
 sites = state?.sites || {};
+if (state?.goods) known = state;
 const saved = recall('sites', DEFAULT_SITES);
 $('sites').append(...Object.entries(sites).map(([name, label]) => make('label', {}, make('input', {type: 'checkbox', value: name, checked: saved.includes(name)}), label)));
-$('sites').addEventListener('change', () => remember('sites', chosen()));
+$('sites').addEventListener('change', () => { remember('sites', chosen()); filters(); });
+filters();
+fill($('watch-form').elements.platform, known.goods.length ? known.goods.map((name) => [name, sites[name]]) : [['', '']]);
+$('watch-form').elements.platform.addEventListener('change', watchSellers);
+watchSellers();
 start((await api('recent')).searches || []);
 route();
 if (!matchMedia('(pointer: coarse)').matches && $('view-search').hidden === false) $('q').focus();

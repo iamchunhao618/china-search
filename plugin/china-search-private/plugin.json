@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "china-search-private",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Private China Search workflows for local discovery and trip planning with connected read-only tools.",
   "extensions": {
     "com.openai": {

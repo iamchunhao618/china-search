@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from china_search import api, marketplace, opencli, prices
+from china_search import api, marketplace, opencli, pages, prices
 from china_search.core import SearchError
 
 ROW = {"item_id": "1234567890123", "title": "PS5 艾尔登法环 中文光盘", "price": "¥180",
@@ -29,15 +29,15 @@ class ProductTests(unittest.TestCase):
             self.assertIsNone(marketplace.price(raw, "search_card")["amount"], raw)
         self.assertEqual(marketplace.price("¥129.90", "search_card")["amount"], 129.9)
 
-    def test_public_api_search_and_fetch_use_read_adapters(self):
-        with patch.object(opencli, "command_prefix", return_value=["opencli"]), \
-             patch.object(opencli, "run_adapter", return_value=[ROW]) as run:
+    def test_public_api_search_and_fetch_read_one_page_each(self):
+        row = {"id": ROW["item_id"], "text": ROW["title"], "price": "180", "seller": "private-test-user"}
+        with patch.object(pages, "read_page", return_value={"rows": [row], "filtered": [row]}) as run:
             result = api.search("PS5 艾尔登法环", "xianyu")
-            self.assertEqual(result["items"][0]["facts"]["display_price"]["amount"], 180)
-            run.assert_called_once_with(["opencli"], "xianyu", "search", "PS5 艾尔登法环", "--limit", "3", diagnostic=None)
-        detail = {**ROW, "description": "光盘正常", "seller_id": "private-test-user", "status": "已售出"}
-        with patch.object(opencli, "command_prefix", return_value=["opencli"]), \
-             patch.object(opencli, "run_adapter", return_value=[detail]):
+        self.assertEqual(result["items"][0]["facts"]["display_price"]["amount"], 180)
+        self.assertNotIn("private-test-user", str(result))
+        run.assert_called_once()
+        detail = {**row, "title": ROW["title"], "description": "光盘正常", "seller_id": "private-test-user", "status": "已售出"}
+        with patch.object(pages, "read_page", return_value={"item": detail}):
             item = api.fetch(ROW["url"])["items"][0]
         self.assertIsNone(item["facts"]["display_price"]["amount"])
         self.assertNotIn("private-test-user", str(item))
@@ -45,14 +45,18 @@ class ProductTests(unittest.TestCase):
         with self.assertRaises(SearchError):
             marketplace.product_item(wrong, "xianyu", "item_detail", requested_url=ROW["url"])
 
-    def test_taobao_detail_minimum_is_not_a_quote(self):
-        rows = [{"field": "ID", "value": "1234567890123"}, {"field": "商品名称", "value": "样品"},
-                {"field": "价格", "value": "¥1"}, {"field": "链接", "value": "https://item.taobao.com/item.htm?id=1234567890123"}]
-        with patch.object(opencli, "command_prefix", return_value=["opencli"]), \
-             patch.object(opencli, "run_adapter", return_value=rows):
-            item = marketplace.fetch_product("https://item.taobao.com/item.htm?id=1234567890123")["items"][0]
-        self.assertIsNone(item["facts"]["display_price"]["amount"])
-        self.assertEqual(item["facts"]["display_price"]["raw"], "¥1")
+    def test_detail_keeps_identity_and_marks_an_unread_price(self):
+        url = "https://detail.tmall.com/item.htm?id=1234567890123"
+        page = {"item": {"id": "1234567890123", "title": "重力星球 K98 键盘", "price": "705", "shop": "重力星球旗舰店", "variants": ["K98", "K98 PRO"]}}
+        with patch.object(pages, "read_page", return_value=page):
+            item = marketplace.fetch_product(url)["items"][0]
+        self.assertEqual((item["facts"]["display_price"]["amount"], item["facts"]["display_price"]["sku_verified"]), (705, False))
+        self.assertIn("品牌旗舰店", item["assessment"]["reasons"])
+        self.assertTrue(any("多个规格" in text for text in item["limitations"]))
+        with patch.object(pages, "read_page", return_value={"item": {**page["item"], "price": ""}}):
+            self.assertIsNone(marketplace.fetch_product(url)["items"][0]["facts"]["display_price"]["amount"])
+        with patch.object(pages, "read_page", return_value={"item": {**page["item"], "id": "9"}}), self.assertRaises(SearchError):
+            marketplace.fetch_product(url)
 
     def test_verification_never_becomes_no_match(self):
         self.assertEqual(opencli.command_error("EMPTY_RESULT", "blocked by verification or risk control", 66).code,
@@ -132,6 +136,30 @@ class PriceHistoryTests(unittest.TestCase):
         self.assertTrue(prices.history(self.watch_id, path=self.path)["active"])
         with self.assertRaises(SearchError):
             prices.watch("create", query="phone", min_price=float("nan"), path=self.path)
+
+    def test_earlier_watch_keeps_its_id_and_way_of_sampling(self):
+        common = {"platform": "xianyu", "query": "旧监控", "url": None, "required_terms": [], "excluded_terms": [], "min_price": None, "max_price": None,
+                  "target_price": None, "city": None, "sample_limit": 10, "interval_minutes": 1440}
+        encoded, earlier = prices.definition(common)
+        with closing(prices.connect(self.path)) as db:
+            db.execute("INSERT INTO price_watches(id, config, created_at) VALUES (?, ?, ?)", (earlier, encoded, "2026-12-01T00:00:00+00:00"))
+        self.assertEqual(prices.watch("create", query="旧监控", path=self.path)["watches"][0]["watch_id"], earlier)
+        with patch.object(marketplace, "search_products", return_value=self.response()) as upstream:
+            prices.sample(earlier, path=self.path)
+            prices.sample(self.watch_id, path=self.path)
+        old, new = [call.kwargs["prefs"] for call in upstream.call_args_list]
+        self.assertEqual((old.sort, old.seller, new.sort, new.seller), ("site", "any", "best", "personal"))
+        official = prices.watch("create", platform="jd", query="显示器", seller="self_operated", path=self.path)["watches"][0]
+        self.assertEqual((official["platform"], official["seller"]), ("jd", "self_operated"))
+        with self.assertRaises(SearchError):
+            prices.watch("create", platform="taobao", query="显示器", seller="personal", path=self.path)
+
+    def test_suspicious_listings_stay_out_of_the_statistics(self):
+        response = self.response()
+        response["items"][0]["assessment"] = {"suspicious": "price_outlier", "relevance": 1}
+        with patch.object(marketplace, "search_products", return_value=response):
+            result = prices.sample(self.watch_id, path=self.path)
+        self.assertEqual((result["status"], result["excluded"][0]["reason"]), ("insufficient_samples", "price_outlier"))
 
     def test_concurrent_sampling_reserves_before_external_call(self):
         entered, release = threading.Event(), threading.Event()

@@ -439,13 +439,15 @@ def fetch_detail(route, *, body_limit, diagnostic=None):
     return batch([item], "partial", request={"requested_url": url, "backend": "opencli"})
 
 
-def search_dianping(search_plan, city, limit, diagnostic=None):
+def search_dianping(search_plan, city, limit, diagnostic=None, prefs=None):
+    from . import ratings
+    from .ranking import Preferences
     prefix = command_prefix()
     if not prefix:
         raise SearchError("dependency_missing", "找不到 OpenCLI，可安装 @jackwener/opencli 并启用 Browser Bridge。")
     try:
         data = run_adapter(prefix, "dianping", "search", search_plan["query"],
-                           "--city", str(city), "--limit", str(limit), diagnostic=diagnostic)
+                           "--city", str(city), "--limit", str(max(limit, 15)), diagnostic=diagnostic)
     except SearchError as error:
         if error.code != "no_match":
             raise
@@ -453,7 +455,7 @@ def search_dianping(search_plan, city, limit, diagnostic=None):
     if not isinstance(data, list):
         raise SearchError("parser_changed", "OpenCLI 大众点评搜索结果格式已变化。")
     items = []
-    for row in data[:limit]:
+    for row in data:
         if not isinstance(row, dict):
             continue
         resource = row.get("shop_id")
@@ -469,4 +471,5 @@ def search_dianping(search_plan, city, limit, diagnostic=None):
         items.append(item)
     if data and not items:
         raise SearchError("parser_changed", "OpenCLI 搜索结果未含有效商家 ID 和店名。")
-    return batch(items, "partial" if items else "no_match", provider="opencli", search_plan=search_plan)
+    items, ranking = ratings.order(items, search_plan["query"], limit, prefs or Preferences(), usual=8.0, floor=0.6)
+    return batch(items, "partial" if items else "no_match", provider="opencli", search_plan=search_plan, ranking=ranking)

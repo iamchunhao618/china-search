@@ -5,8 +5,9 @@ import json
 import re
 from urllib.parse import quote, urlsplit
 
-from . import pages
+from . import pages, ratings
 from .core import SearchError, batch, clean, count, new_item, now, put, validate_url
+from .ranking import Preferences
 
 GATE_JS = r"""
   const text = (element) => (element?.innerText || '').trim();
@@ -79,7 +80,7 @@ def rating_fact(rating, votes):
     return {"raw": rating, "scale_raw": "10", "review_count": count(votes)}
 
 
-def search(query, limit=5, diagnostic=None):
+def search(query, limit=5, diagnostic=None, *, prefs=None):
     kind = choose_kind(query)
     url = f"https://search.douban.com/{kind}/subject_search?search_text=" + quote(search_word(query), safe="")
     page = pages.read_page(url, SEARCH_JS, operation="douban.search", diagnostic=diagnostic, subject=query)
@@ -98,10 +99,9 @@ def search(query, limit=5, diagnostic=None):
             facts["rating"] = rating
         put(item, "facts", facts, "douban.search.card")
         items.append(item)
-        if len(items) >= limit:
-            break
+    items, ranking = ratings.order(items, search_word(query), limit, prefs or Preferences(), usual=7.2, floor=0.35)
     others = "、".join(label for name, label in KINDS.items() if name != kind)
-    return batch(items, "ok" if items else "no_match", provider="opencli",
+    return batch(items, "ok" if items else "no_match", provider="opencli", ranking=ranking,
                  limitations=[f"本次只搜索{KINDS[kind]}分类。查{others}时，请在搜索词里写明类别。"])
 
 

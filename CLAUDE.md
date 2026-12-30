@@ -10,6 +10,8 @@
 | --- | --- |
 | [service.py](src/china_search/service.py) | 网页、命令行和 MCP 共用的入口：缓存、排队、站点冷却、错误结构和签名链接脱敏 |
 | [pages.py](src/china_search/pages.py) | 页面读取核心：导航、等待可读内容、识别登录和验证、重试、清理标签页 |
+| [ranking.py](src/china_search/ranking.py) | 相关度、排序、偏好解析和结果说明。[content_quality.py](src/china_search/content_quality.py) 判断内容和推广，[goods_quality.py](src/china_search/goods_quality.py) 判断商品和卖家，[ratings.py](src/china_search/ratings.py) 处理评分 |
+| [marketplace.py](src/china_search/marketplace.py) | 闲鱼、淘宝和京东的读取脚本与字段整理，[prices.py](src/china_search/prices.py) 保存价格监控 |
 | [bridge.py](src/china_search/bridge.py) | 检查浏览器连接，必要时启动 Edge |
 | [xiaohongshu.py](src/china_search/xiaohongshu.py)、`zhihu.py`、`douban.py`、`tieba.py`、`bilibili.py` | 各站点的读取脚本和字段整理 |
 | [opencli.py](src/china_search/opencli.py) | 查找 OpenCLI 入口、运行子进程、解析错误和记录诊断 |

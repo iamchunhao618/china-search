@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from support import OfflineRuntime
-from china_search import service, web, zhihu
+from china_search import pages, service, web, zhihu
 from china_search.core import batch, new_item
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,6 +68,22 @@ class LocalPageTests(OfflineRuntime, unittest.TestCase):
         self.assertTrue(kept["cache"]["hit"])
         self.request("POST", "/api/clear")
         self.assertEqual(json.loads(self.request("POST", "/api/recent")[2])["searches"], [])
+
+    def test_goods_search_carries_preferences_and_a_price_summary(self):
+        card = {"title": "重力星球K98机械键盘", "sales": "1000+人付款", "shop": "重力星球旗舰店", "shop_tags": ["品牌旗舰"]}
+        rows = [{**card, "id": str(index), "price": str(500 + index)} for index in range(1, 6)] + [{**card, "id": "9", "price": "9.9"}]
+        with patch.object(pages, "read_page", return_value={"rows": rows}) as read:
+            found = json.loads(self.request("POST", "/api/search", {"platform": "taobao", "query": "重力星球 K98", "limit": 10, "sort": "sales", "min_price": 5})[2])
+            row, = json.loads(self.request("POST", "/api/recent")[2])["searches"]
+            kept = json.loads(self.request("POST", "/api/recall", {"id": row["id"]})[2])
+        self.assertIn("sort=sale-desc", read.call_args.args[0])
+        self.assertEqual((found["ranking"]["sort"], row["arguments"]["sort"], row["arguments"]["min_price"]), ("sales", "sales", 5))
+        self.assertEqual((found["market"]["min"], found["market"]["median"], found["market"]["excluded"]), (501, 503, 1))
+        self.assertEqual(kept["market"], found["market"])
+        for wrong in ({"sort": "latest"}, {"seller": "personal"}, {"max_price": -1}, {"max_price": "9"}):
+            self.assertEqual(json.loads(self.request("POST", "/api/search", {"platform": "taobao", "query": "x", **wrong})[2])["status"], "invalid_input")
+        options = json.loads(self.request("POST", "/api/status")[2])
+        self.assertEqual((options["sites"]["jd"], options["sellers"]["jd"][-1]), ("京东", "self_operated"))
 
     def test_bad_requests_are_refused_and_faults_stay_private(self):
         self.assertEqual(self.request("POST", "/api/search", b"[1]")[0], 400)
